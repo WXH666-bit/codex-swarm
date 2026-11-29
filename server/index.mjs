@@ -2,6 +2,7 @@ import { createInterface } from 'node:readline';
 import { tools, validate, coordinatorId } from './contracts.mjs';
 import { createBoard, operate, withBoard } from './store.mjs';
 import { ensureDashboard, dashboardUrl, savedDashboard } from './dashboard-process.mjs';
+import { panelHtml, panelResource, readPanelData } from './panel.mjs';
 
 const catalog = new Map(tools.map(tool => [tool.name, tool]));
 async function callTool({ name, arguments: args = {}, _meta } = {}) {
@@ -42,13 +43,25 @@ async function handle(line) {
     case 'initialize':
       result = {
         protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-        capabilities: { tools: {} }, serverInfo: { name: 'codex-swarm', version: '0.1.1' },
+        capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'codex-swarm', version: '0.2.0' },
       };
       break;
     case 'ping': result = {}; break;
     case 'tools/list': result = { tools }; break;
+    case 'resources/list': result = { resources: [panelResource] }; break;
+    case 'resources/templates/list': result = { resourceTemplates: [] }; break;
+    case 'resources/read':
+      if (params?.uri !== panelResource.uri) return errorReply(id, -32002, 'Resource not found');
+      result = { contents: [{ uri: panelResource.uri, mimeType: panelResource.mimeType, text: await panelHtml() }] };
+      break;
     case 'tools/call':
       try {
+        if (params?.name === 'swarm_board_data') {
+          const args = params.arguments ?? {};
+          validate(catalog.get(params.name).inputSchema, args);
+          result = await readPanelData(args);
+          break;
+        }
         const data = await callTool(params);
         result = { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
       } catch (error) {

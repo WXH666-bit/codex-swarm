@@ -1,3 +1,5 @@
+import { panelResource } from './panel.mjs';
+
 const string = { type: 'string', minLength: 1 };
 const member = { ...string, pattern: '^[a-z][a-z0-9_-]*$' };
 const integer = minimum => ({ type: 'integer', minimum });
@@ -34,8 +36,22 @@ export const tools = [
   tool('read_board', '按升序分页读取，或通过 seqs 查阅引用。reader 仅推进连续已读范围。', {
     ...swarm, reader: member, since: integer(0), seqs: array(integer(1)), limit: integer(1),
   }, ['swarm_id']),
-  tool('swarm_open_board', '取得本地看板地址，复用或恢复后台服务。', swarm, []),
+  {
+    ...tool('swarm_open_board', '取得本地看板地址，复用或恢复后台服务。', swarm, []),
+    title: 'Swarm 看板',
+    _meta: {
+      ui: { resourceUri: panelResource.uri },
+      'openai/ui': { entrypoints: [{ type: 'thread' }] },
+    },
+  },
   tool('swarm_close', '记录验收总结并封存消息板。', { ...swarm, summary: string }),
+  {
+    ...tool('swarm_board_data', '为看板读取历史、消息分页或已登记截图。', {
+      ...swarm, since: integer(0), image_id: integer(1),
+    }, []),
+    annotations: { readOnlyHint: true },
+    _meta: { ui: { visibility: ['app'] } },
+  },
 ];
 
 export function validate(schema, value, path = 'arguments') {

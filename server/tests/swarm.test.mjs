@@ -80,7 +80,7 @@ test('Codex Swarm 本地验收', async t => {
     assert.equal(marketplace.name, 'swarm-local');
     assert.deepEqual(portable, { type: 'stdio', ...legacy });
     const expected = ['swarm_init','swarm_set_plan','swarm_register','swarm_update_member','swarm_status',
-      'post_message','read_board','swarm_open_board','swarm_close'];
+      'post_message','read_board','swarm_open_board','swarm_close','swarm_board_data'];
     await Promise.all(pool.map(async proc => {
       const init = await proc.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
       assert.equal(init.result.protocolVersion, '2025-11-25');
@@ -271,6 +271,27 @@ test('Codex Swarm 本地验收', async t => {
     assert.equal((await fetch(base + '/api/swarms/' + swarm_id)).status, 200);
   });
 
+  let panelPage;
+  await t.test('可固定的聊天入口、UI 资源及只读面板调用', async () => {
+    const catalog = (await c.request('tools/list')).result.tools;
+    const open = catalog.find(t => t.name === 'swarm_open_board');
+    assert.equal(open.title, 'Swarm 看板');
+    assert.deepEqual(open._meta['openai/ui'].entrypoints, [{ type: 'thread' }]);
+    assert.deepEqual(catalog.find(t => t.name === 'swarm_board_data')._meta.ui.visibility, ['app']);
+    assert.ok((await c.call(open.name, {})).dashboard_url);
+    const uri = open._meta.ui.resourceUri;
+    assert.ok((await c.request('resources/list')).result.resources.some(item => item.uri === uri));
+    const [resource] = (await c.request('resources/read', { uri })).result.contents;
+    assert.equal(resource.mimeType, 'text/html;profile=mcp-app');
+    panelPage = resource.text;
+    assert.equal((await c.request('resources/read', { uri: 'ui://unknown' })).error.code, -32002);
+    assert.ok((await c.call('swarm_board_data', {})).boards.some(b => b.swarm_id === swarm_id));
+    assert.equal((await c.call('swarm_board_data', { swarm_id })).status, 'completed');
+    const image = await c.request('tools/call', { name: 'swarm_board_data', arguments: { swarm_id, image_id: 1 } });
+    assert.deepEqual(image.result.content[0], { type: 'image', mimeType: 'image/png', data: png.toString('base64') });
+    await assert.rejects(c.call('swarm_board_data', { swarm_id, image_id: 999 }), /不可用/);
+  });
+
   await t.test('浏览器页面交互', { skip: !process.env.SWARM_TEST_PLAYWRIGHT }, async () => {
     const { chromium } = await import(pathToFileURL(process.env.SWARM_TEST_PLAYWRIGHT));
     const context = await chromium.launchPersistentContext(join(tmp, 'browser'), {
@@ -296,6 +317,30 @@ test('Codex Swarm 本地验收', async t => {
       await page.getByRole('heading', { name: '历史验收' }).waitFor();
       await page.setViewportSize({ width: 390, height: 844 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      // Render the resource in a sandbox. All data comes through the real stdio tool.
+      await page.goto('about:blank');
+      await page.exposeFunction('swarmTestCall', async params => (await c.request('tools/call', params)).result);
+      await page.evaluate(({ html, id }) => {
+        const frame = document.createElement('iframe');
+        frame.setAttribute('sandbox', 'allow-scripts');
+        window.addEventListener('message', async event => {
+          if (event.source !== frame.contentWindow) return;
+          const { method, id: rpcId, params } = event.data;
+          const send = packet => frame.contentWindow.postMessage({ jsonrpc: '2.0', ...packet }, '*');
+          if (method === 'ui/initialize') send({ id: rpcId, result: { protocolVersion: '2026-01-26' } });
+          if (method === 'ui/notifications/initialized') send({ method: 'ui/notifications/tool-input', params: { arguments: { swarm_id: id } } });
+          if (method === 'tools/call') send({ id: rpcId, result: await window.swarmTestCall(params) });
+        });
+        frame.srcdoc = html;
+        document.body.append(frame);
+      }, { html: panelPage, id: swarm_id });
+      const tab = page.frameLocator('iframe');
+      await tab.getByRole('heading', { name: '消息验收' }).waitFor();
+      await tab.locator('.shot').first().click();
+      await tab.locator('dialog[open] img').evaluate(img => img.decode());
+      await tab.getByRole('button', { name: '关闭' }).click();
+      await tab.locator('#history').selectOption(other);
+      await tab.getByRole('heading', { name: '历史验收' }).waitFor();
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

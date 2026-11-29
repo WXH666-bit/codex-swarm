@@ -19,7 +19,7 @@ codex plugin add codex-swarm@swarm-local
 codex plugin list -m swarm-local
 ```
 
-In a new Codex chat, select **Codex Swarm** and ask it to call `swarm_open_board`. Open the returned local URL. An empty history is expected before the first swarm. Keep the clone to update or reinstall from this local marketplace.
+In a chat, open a new content tab. Under **Open**, choose **… → Customize** and pin **Swarm 看板**. Click the card to view the live dashboard inside the chat. For a browser link, ask Codex Swarm to call `swarm_open_board`. An empty history is expected before the first swarm. Keep the clone to update or reinstall from this local marketplace.
 
 ### Try a handoff
 
@@ -78,7 +78,7 @@ codex plugin add codex-swarm@swarm-local
 codex plugin list -m swarm-local
 ```
 
-在新聊天中选中 **Codex Swarm**，请它调用 `swarm_open_board`，打开返回的本地链接。首次创建 swarm 前，历史列表为空。保留克隆目录，便于以后从这个本地市场更新或重新安装。
+在聊天里新建标签页，从 **打开 → ⋯ → 自定义** 固定 **Swarm 看板**。点击卡片即可在聊天内查看实时看板。需要浏览器链接时，可让插件调用 `swarm_open_board`。首次创建 swarm 前，历史列表为空。保留克隆目录，便于以后从这个本地市场更新或重新安装。
 
 ### 试一次跨聊天交接
 
