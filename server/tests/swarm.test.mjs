@@ -1,0 +1,302 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, writeFile, mkdir, mkdtemp, rm, symlink, unlink, access } from 'node:fs/promises';
+import { join, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
+import { coordinatorId } from '../contracts.mjs';
+import { client } from './client.mjs';
+import { openDatabase } from '../store.mjs';
+
+const source = fileURLToPath(new URL('../../', import.meta.url));
+const readJSON = async path => JSON.parse(await readFile(path, 'utf8'));
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB/gAAAAASUVORK5CYII=', 'base64');
+
+async function stopDashboard(data) {
+  let record;
+  try { record = await readJSON(join(data, 'dashboard.json')); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  const url = 'http://127.0.0.1:' + record.port + '/health';
+  let response;
+  try { response = await fetch(url, { signal: AbortSignal.timeout(2000) }); }
+  catch { return; }
+  assert.deepEqual(await response.json(), { service: 'codex-swarm', pid: record.pid });
+  process.kill(record.pid);
+  for (let i = 0; i < 100; i++) {
+    try { process.kill(record.pid, 0); }
+    catch (error) { if (error.code === 'ESRCH') return; throw error; }
+    await delay(30);
+  }
+  throw new Error('看板 PID 未退出');
+}
+
+test('Codex Swarm 本地验收', async t => {
+  const parent = resolve(source, 'tests/tmp');
+  await mkdir(parent, { recursive: true });
+  const tmp = await mkdtemp(join(parent, 'swarm-'));
+  const alias = join(tmp, '插件 with spaces'), data = join(tmp, '数据 with spaces');
+  const clients = [];
+  const missingBoard = randomUUID(), damagedBoard = randomUUID();
+  let linked = false;
+  t.after(async () => {
+    await Promise.all(clients.map(c => c.stop()));
+    await stopDashboard(data);
+    if (linked) await unlink(alias);
+    assert.ok(resolve(tmp).startsWith(parent + sep));
+    await rm(tmp, { recursive: true });
+    await assert.rejects(access(tmp), { code: 'ENOENT' });
+  });
+  await symlink(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  linked = true;
+  const portable = (await readJSON(join(source, 'mcp.json'))).mcpServers['codex-swarm'];
+  const legacy = (await readJSON(join(source, '.mcp.json'))).mcpServers['codex-swarm'];
+  function launch(config = portable) {
+    const c = client(config, alias, data);
+    clients.push(c);
+    return c;
+  }
+  const pool = [launch(), launch(legacy), launch(), launch(legacy)];
+  let c = pool[0], swarm_id, other, base;
+  const args = { title: '消息验收', workspace: tmp };
+  const invoke = (tool, values = {}) => c.call(tool, { swarm_id, ...values });
+  const status = () => invoke('swarm_status');
+  const post = text => invoke('post_message', { from: 'coordinator', text });
+  const register = (name, role = 'worker') => invoke('swarm_register', {
+    name, role, thread_id: 'thread-' + name, owns: [name + '.md'], workspace: tmp,
+  });
+
+  await t.test('双清单、市场定位、带空格路径与原始 stdio', async () => {
+    const root = await readJSON(join(source, 'plugin.json'));
+    const overlay = await readJSON(join(source, '.codex-plugin/plugin.json'));
+    assert.equal(root.name, 'codex-swarm');
+    assert.equal(root.version, overlay.version);
+    assert.deepEqual(root.extensions['com.openai'].interface, overlay.interface);
+    assert.equal(overlay.mcpServers, './.mcp.json');
+    await access(join(source, overlay.interface.logo));
+    await access(join(source, overlay.skills, 'swarm/SKILL.md'));
+    const marketplace = await readJSON(resolve(source, '.agents/plugins/marketplace.json'));
+    assert.equal(resolve(source, marketplace.plugins[0].source.path), resolve(source));
+    assert.equal(marketplace.name, 'swarm-local');
+    assert.deepEqual(portable, { type: 'stdio', ...legacy });
+    const expected = ['swarm_init','swarm_set_plan','swarm_register','swarm_update_member','swarm_status',
+      'post_message','read_board','swarm_open_board','swarm_close'];
+    await Promise.all(pool.map(async proc => {
+      const init = await proc.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+      assert.equal(init.result.protocolVersion, '2025-11-25');
+      assert.equal(init.result.serverInfo.version, root.version);
+      proc.notify('notifications/initialized');
+      assert.deepEqual((await proc.request('tools/list', {})).result.tools.map(tool => tool.name), expected);
+      assert.equal((await proc.exchange(null, '{')).error.code, -32700);
+      const ping = JSON.stringify({ jsonrpc: '2.0', id: 'after-blank', method: 'ping' });
+      assert.deepEqual((await proc.exchange('after-blank', '\n \t\r\n' + ping)).result, {});
+      assert.equal((await proc.request('missing/method', {})).error.code, -32601);
+      await assert.rejects(proc.call('post_message', {}), /缺少参数/);
+    }));
+    await assert.rejects(access(data), { code: 'ENOENT' });
+  });
+
+  await t.test('缺失、冲突的线程 ID 在初始化前返回错误', async () => {
+    await assert.rejects(c.call('swarm_init', args), /缺少线程 ID/);
+    await assert.rejects(c.call('swarm_init', { ...args, coordinator_thread_id: 'b' }, { threadId: 'a' }), /冲突/);
+    await assert.rejects(c.call('swarm_init', args, { threadId: 'a', 'x-codex-turn-metadata': { thread_id: 'b' } }), /冲突/);
+    await assert.rejects(c.call('swarm_init', args, { codex_thread_id: 'a', 'x-codex-turn-metadata': '{"thread_id":"b"}' }), /冲突/);
+    await assert.rejects(c.call('swarm_init', args, { 'x-codex-turn-metadata': '{"turn_id":"turn-only"}' }), /缺少线程 ID/);
+    await assert.rejects(access(data), { code: 'ENOENT' });
+  });
+
+  await t.test('原生线程 ID 别名和损坏元数据的显式兜底', () => {
+    for (const key of ['openai/threadId', 'openai/thread_id', 'codexThreadId', 'codex_thread_id', 'threadId', 'thread_id']) {
+      assert.equal(coordinatorId({ [key]: ' real-id ' }), 'real-id', key);
+      assert.throws(() => coordinatorId({ [key]: 'real-id' }, 'different-id'), /冲突/);
+    }
+    assert.equal(coordinatorId({ thread: { id: 'nested' } }), 'nested');
+    assert.equal(coordinatorId({ 'x-codex-turn-metadata': { thread_id: 'object-id' } }), 'object-id');
+    assert.equal(coordinatorId({ 'x-codex-turn-metadata': '{bad json' }, 'fallback'), 'fallback');
+    assert.throws(() => coordinatorId({ 'x-codex-turn-metadata': '{bad json' }), /缺少线程 ID/);
+  });
+
+  await t.test('四个进程冷启动共享一个看板，三种有效身份来源', async () => {
+    const results = await Promise.all([
+      c.call('swarm_init', args, { threadId: 'main-thread' }),
+      pool[1].call('swarm_init', { ...args, title: '历史验收' }, { 'x-codex-turn-metadata': '{"thread_id":"nested-id"}' }),
+      pool[2].call('swarm_init', { ...args, coordinator_thread_id: 'explicit-id' }),
+      pool[3].call('swarm_open_board'),
+    ]);
+    assert.equal(new Set(results.map(r => new URL(r.dashboard_url).origin)).size, 1);
+    [swarm_id, other] = results.map(r => r.swarm_id);
+    base = new URL(results[0].dashboard_url).origin;
+    const states = await Promise.all(results.slice(0, 3).map(r => c.call('swarm_status', { swarm_id: r.swarm_id })));
+    assert.deepEqual(states.map(s => s.members[0].thread_id), ['main-thread','nested-id','explicit-id']);
+    const record = await readJSON(join(data, 'dashboard.json'));
+    assert.equal((await (await fetch(base + '/health')).json()).pid, record.pid);
+    for (const file of [join(data, 'dashboard-lock.sqlite'), join(data, swarm_id, 'board.sqlite')]) {
+      const db = openDatabase(file);
+      try {
+        assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 5000);
+        assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
+      } finally { db.close(); }
+    }
+  });
+
+  await t.test('全批登记、计划、提及顺序、过滤与短门铃', async () => {
+    const plan = { goal: { title: '验收', line: '检查门铃' }, threads: [{ id: 'proof', title: '复核', goal: '检查消息', tasks: ['author','verifier'] }] };
+    await invoke('swarm_set_plan', plan);
+    await register('author');
+    const early = await post('请@verifier，@author；@verifier @unknown @unknown');
+    assert.deepEqual(early.unresolved_mentions, ['verifier','unknown']);
+    assert.deepEqual(early.wake_targets.map(t => t.name), ['author']);
+    await register('verifier', 'verifier');
+    await register('retired');
+    await invoke('swarm_update_member', { name: 'retired', state: 'killed' });
+    await assert.rejects(register('author'), /UNIQUE/);
+    await assert.rejects(register('all'), /保留/);
+    await assert.rejects(invoke('swarm_register', { name: 'twin', thread_id: 'thread-author', role: 'worker', owns: '' }), /无效参数/);
+    await assert.rejects(invoke('swarm_register', { name: 'twin', thread_id: 'thread-author', role: 'worker', owns: 'review' }), /UNIQUE/);
+    const ticks = String.fromCharCode(96);
+    const text = ['[done] @coordinator，@all（@verifier）@author @retired @whoops @later @whoops',
+      'a@email.com first.last+tag@hidden.example', ticks + '@inline' + ticks,
+      ticks.repeat(2) + '@double' + ticks.repeat(2), ticks.repeat(3) + 'js', '@fenced', ticks.repeat(3)].join('\n');
+    const routed = await invoke('post_message', { from: 'author', text });
+    assert.deepEqual(routed.unresolved_mentions, ['whoops','later']);
+    assert.deepEqual(routed.wake_targets.map(t => t.name), ['coordinator','verifier']);
+    for (const target of routed.wake_targets) {
+      assert.equal(target.since, target.name === 'coordinator' ? early.seq : 0);
+      assert.ok(target.doorbell_text.includes('#' + routed.seq));
+      assert.ok(target.doorbell_text.includes(swarm_id));
+      assert.ok(target.doorbell_text.includes('"reader":"' + target.name + '"'));
+      assert.ok(!target.doorbell_text.includes('@whoops'));
+    }
+    const reverse = await invoke('post_message', { from: 'verifier', text: '@coordinator [done]' });
+    assert.deepEqual(reverse.unresolved_mentions, []);
+    assert.deepEqual(reverse.wake_targets.map(t => t.thread_id), ['main-thread']);
+    const beside = await post('.@verifier，(@author) -@verifier');
+    assert.deepEqual(beside.wake_targets.map(t => t.name), ['verifier', 'author']);
+    assert.deepEqual((await status()).plan, plan);
+    assert.equal((await invoke('read_board', { seqs: [2] })).messages[0].text, text);
+  });
+
+  await t.test('发帖后只推进连续已读游标', async () => {
+    const onOther = (name, values) => c.call(name, { swarm_id: other, ...values });
+    await onOther('swarm_register', { name: 'writer', thread_id: 'writer-id', role: 'worker', owns: 'notes' });
+    await onOther('post_message', { from: 'writer', text: '前文' });
+    await onOther('read_board', { reader: 'coordinator' });
+    await onOther('post_message', { from: 'coordinator', text: '自己的消息' });
+    assert.deepEqual((await onOther('read_board', { reader: 'coordinator' })).messages, []);
+    const reply = await onOther('post_message', { from: 'writer', text: '@coordinator 有新消息' });
+    assert.equal(reply.wake_targets[0].since, 2);
+    await onOther('post_message', { from: 'coordinator', text: '尚未读到上一条' });
+    assert.deepEqual((await onOther('read_board', { reader: 'coordinator' })).messages.map(m => m.seq), [3, 4]);
+  });
+
+  await t.test('并发写入、无缺号无丢失、分页与持久化游标', async () => {
+    const start = (await status()).head, count = 120;
+    const writes = await Promise.all(Array.from({ length: count }, (_, i) =>
+      pool[i % pool.length].call('post_message', { swarm_id, from: 'author', text: '并发-' + i, channel: 'build' })));
+    assert.deepEqual(writes.map(r => r.seq).sort((a,b) => a-b), Array.from({ length: count }, (_, i) => start + i + 1));
+    const all = (await invoke('read_board', { since: 0, limit: count + start })).messages;
+    assert.deepEqual(all.map(m => m.seq), Array.from({ length: count + start }, (_, i) => i + 1));
+    assert.deepEqual(new Set(all.slice(start).map(m => m.text)), new Set(Array.from({ length: count }, (_, i) => '并发-' + i)));
+    assert.ok(all.slice(start).every(m => m.channel === 'build'));
+    const exact = await invoke('read_board', { reader: 'verifier', seqs: [7,5,7,10000] });
+    assert.deepEqual(exact.messages.map(m => m.seq), [5,7]);
+    const cursorOf = async () => (await status()).members.find(m => m.name === 'verifier').last_read_seq;
+    assert.equal(await cursorOf(), 0);
+    assert.equal((await invoke('read_board', { reader: 'verifier' })).messages.length, 20);
+    assert.equal(await cursorOf(), 20);
+    await invoke('read_board', { reader: 'verifier', since: 50, limit: 2 });
+    assert.equal(await cursorOf(), 20);
+    await c.stop(); c = launch();
+    assert.equal(await cursorOf(), 20);
+    assert.deepEqual((await invoke('read_board', { reader: 'verifier', limit: 2 })).messages.map(m => m.seq), [21,22]);
+    const target = (await post('@verifier')).wake_targets[0];
+    assert.equal(target.since, 22);
+  });
+
+  await t.test('截图白名单、历史、分页 API 与恢复看板', async () => {
+    const shot = join(tmp, '截图 one.png'), otherFile = join(tmp, '普通文件.png');
+    await writeFile(shot, png); await writeFile(otherFile, 'plain text');
+    const before = (await status()).head;
+    await assert.rejects(post('Screenshot: relative.png | 无效'), /绝对路径/);
+    assert.equal((await status()).head, before);
+    const result = await post('截图\nScreenshot: ' + shot + ' | 首页\nScreenshot: ' + otherFile + ' | 格式校验');
+    const list = await (await fetch(base + '/api/swarms')).json();
+    assert.equal(list.length, 3);
+    const api = base + '/api/swarms/' + swarm_id;
+    const b = await (await fetch(api + '?since=' + before)).json();
+    assert.deepEqual(b.messages.map(m => m.seq), [result.seq]);
+    assert.equal(b.screenshots[0].caption, '首页');
+    assert.equal(Object.hasOwn(b.screenshots[0], 'path'), false);
+    const image = await fetch(api + '/images/1');
+    assert.equal(image.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+    for (const path of [api + '/images/2', api + '/images/99', base + '/api/swarms/' + other + '/images/1',
+      api + '/images/%2e%2e%2fboard.sqlite', api + '/images/1?path=' + encodeURIComponent(otherFile)]) {
+      assert.ok((await fetch(path)).status >= 400, path);
+    }
+    const previous = await readJSON(join(data, 'dashboard.json'));
+    await stopDashboard(data);
+    const opened = await Promise.all(pool.slice(1).map(proc => proc.call('swarm_open_board', { swarm_id })));
+    assert.equal(new Set(opened.map(r => r.dashboard_url)).size, 1);
+    base = new URL(opened[0].dashboard_url).origin;
+    assert.notEqual((await (await fetch(base + '/health')).json()).pid, previous.pid);
+    for (const path of ['/', '/board.js', '/board.css']) assert.equal((await fetch(base + path)).status, 200);
+  });
+
+  await t.test('封存只读，保留状态与总结', async () => {
+    await invoke('swarm_update_member', { name: 'author', state: 'done' });
+    await invoke('swarm_close', { summary: '复核通过' });
+    await assert.rejects(post('late'), /只读/);
+    await assert.rejects(invoke('swarm_update_member', { name: 'author', state: 'working' }), /只读/);
+    const before = await status();
+    assert.equal(before.status, 'completed');
+    assert.equal(before.summary, '复核通过');
+    await invoke('read_board', { reader: 'verifier' });
+    assert.deepEqual(await status(), before);
+    assert.equal((await (await fetch(base + '/api/swarms/' + swarm_id)).json()).status, 'completed');
+  });
+
+  await t.test('单个缺失或损坏的数据库不影响正常历史', async () => {
+    await mkdir(join(data, missingBoard));
+    await mkdir(join(data, damagedBoard));
+    await writeFile(join(data, damagedBoard, 'board.sqlite'), 'not a sqlite database');
+    const response = await fetch(base + '/api/swarms');
+    assert.equal(response.status, 200);
+    const healthy = await response.json();
+    assert.equal(healthy.length, 3);
+    assert.ok(healthy.some(board => board.swarm_id === swarm_id));
+    const history = await (await fetch(base + '/api/swarms?include=unavailable')).json();
+    assert.deepEqual(history.boards, healthy);
+    assert.deepEqual(new Set(history.unavailable), new Set([missingBoard, damagedBoard]));
+    assert.equal((await fetch(base + '/api/swarms/' + swarm_id)).status, 200);
+  });
+
+  await t.test('浏览器页面交互', { skip: !process.env.SWARM_TEST_PLAYWRIGHT }, async () => {
+    const { chromium } = await import(pathToFileURL(process.env.SWARM_TEST_PLAYWRIGHT));
+    const context = await chromium.launchPersistentContext(join(tmp, 'browser'), {
+      executablePath: process.env.SWARM_TEST_BROWSER, headless: true,
+    });
+    try {
+      const page = await context.newPage(), errors = [];
+      page.on('pageerror', e => errors.push(e.message));
+      await page.goto(base + '/?swarm=' + swarm_id);
+      await page.getByRole('heading', { name: '消息验收' }).waitFor();
+      await page.locator('#notice').filter({ hasText: damagedBoard }).waitFor();
+      assert.equal(await page.locator('#m2 mark').allTextContents().then(parts => parts.includes('@fenced')), false);
+      assert.equal(await page.locator('#m4 mark').allTextContents().then(parts => parts.includes('@verifier')), true);
+      await page.locator('#filter').selectOption('verifier');
+      assert.equal(await page.locator('#messages article').count(), 1);
+      await page.locator('#messages .seq').first().click();
+      assert.match(page.url(), /#m3$/);
+      await page.locator('.shot').first().click();
+      await page.locator('dialog[open] img').waitFor();
+      await page.waitForFunction(() => document.querySelector('#large').naturalWidth > 0);
+      await page.getByRole('button', { name: '关闭' }).click();
+      await page.locator('#history').selectOption(other);
+      await page.getByRole('heading', { name: '历史验收' }).waitFor();
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+});
