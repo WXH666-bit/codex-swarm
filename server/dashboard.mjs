@@ -10,6 +10,9 @@ const assets = new Map([
   ['/board.css', ['board.css', 'text/css; charset=utf-8']],
   ['/board.js', ['board.js', 'text/javascript; charset=utf-8']],
   ['/board-view.mjs', ['board-view.mjs', 'text/javascript; charset=utf-8']],
+  ['/relations.mjs', ['relations.mjs', 'text/javascript; charset=utf-8']],
+  ['/worker.png', ['worker.png', 'image/png']],
+  ['/coordinator.png', ['coordinator.png', 'image/png']],
   ['/text.mjs', ['text.mjs', 'text/javascript; charset=utf-8']],
 ]);
 function json(res, status, data) {

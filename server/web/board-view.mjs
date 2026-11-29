@@ -1,175 +1,271 @@
-export function mountBoard(api, prose, tokens) {
+export function mountBoard(api, prose, tokens, createRelations) {
   const $ = id => document.getElementById(id);
-  const el = (tag, value, css) => {
+  function el(tag, value, css) {
     const node = document.createElement(tag);
     if (value !== undefined) node.textContent = value;
     if (css) node.className = css;
     return node;
-  };
-  const empty = text => el('p', text, 'quiet');
-  let selected = api.initialSwarm;
-  let board, cursor = 0, revision = 0, focused = 0;
-  const cache = new Map();
-  const messages = [];
-  function changed(key, value) {
-    const signature = JSON.stringify(value);
-    if (cache.get(key) === signature) return false;
-    cache.set(key, signature);
-    return true;
   }
-  function options(select, entries, value) {
-    select.replaceChildren(...entries.map(([label, id]) => new Option(label, id)));
-    select.value = value;
+  const empty = value => el('p',value,'quiet');
+  const states = {working:'进行中', waiting:'等待中', done:'已完成', killed:'已终止'};
+  const responsibilities = m => [m.owns].flat().filter(Boolean).join(' · ');
+  const messages = [], latestByName = new Map(), expanded = new Set();
+  const targetCache = new WeakMap();
+  let selected = api.initialSwarm, board, revision = 0, cursor = 0;
+  let page = 'overview', dataSignature, historySignature, shotSignature, pendingJump = 0;
+
+  function avatar(name) {
+    let hash = 0;
+    for (const c of name) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
+    const image = el('span',undefined,'avatar ' + (name === 'coordinator' ? 'captain-bot' : 'tone' + hash % 5));
+    image.setAttribute('aria-hidden','true');
+    return image;
   }
-  function drawDetails(b) {
-    $('title').textContent = b.title;
-    $('status').textContent = b.status === 'completed' ? 'Completed' : 'Running';
-    $('summary').textContent = b.summary ?? '';
-    $('active').textContent = b.members.filter(m => m.state === 'working').length;
-    $('total').textContent = b.head;
-    if (changed('plan', b.plan)) {
-      const plan = $('plan');
-      plan.replaceChildren();
-      if (b.plan) {
-        plan.append(el('h3', b.plan.goal.title), el('p', b.plan.goal.line));
-        for (const group of b.plan.threads) {
-          const block = el('div', undefined, 'group');
-          block.append(el('h3', group.title), el('p', group.goal), el('small', group.tasks.join(' · ')));
-          plan.append(block);
-        }
-      } else plan.append(empty('尚未登记计划'));
-    }
-    if (changed('roster', b.members)) {
-      $('roster').replaceChildren(...b.members.map(m => {
-        const item = el('div', undefined, 'member');
-        const head = el('div', undefined, 'member-head');
-        head.append(el('strong', m.name), el('span', m.state, 'state ' + m.state));
-        const owns = Array.isArray(m.owns) ? m.owns.join('、') : m.owns;
-        item.append(head, el('small', [m.role, owns].filter(Boolean).join(' · ')),
-          el('small', '聊天 ' + m.thread_id), el('small', '已读 #' + m.last_read_seq));
-        return item;
-      }));
-    }
-    const names = b.members.map(m => m.name);
-    if (changed('names', names)) options($('filter'), [['全部成员', ''], ...names.map(n => [n, n])], $('filter').value);
-    if (changed('shots', b.screenshots)) {
-      const timeline = $('shots');
-      timeline.replaceChildren(...b.screenshots.map(s => {
-        const button = el('button', undefined, 'shot');
-        const img = el('img');
-        button.disabled = true;
-        api.imageUrl(selected, s.id).then(url => {
-          img.src = url;
-          button.disabled = false;
-        }).catch(() => { img.alt = s.caption + '（截图不可用）'; });
-        img.loading = 'lazy';
-        img.alt = s.caption;
-        button.append(img, el('span', '#' + s.seq + ' · ' + s.caption));
-        button.onclick = () => {
-          $('large').src = img.src;
-          $('large').alt = s.caption;
-          $('caption').textContent = '#' + s.seq + ' · ' + s.caption;
-          $('viewer').showModal();
-        };
-        return button;
-      }));
-      if (!b.screenshots.length) timeline.append(empty('尚无验收截图'));
-    }
+  function mentions(m) {
+    if (!targetCache.has(m)) targetCache.set(m,[...new Set(Array.from(tokens(prose(m.text)),match=>match[1]).filter(Boolean))]);
+    return targetCache.get(m);
   }
   function ref(seq) {
-    const a = el('a', '#' + seq, 'seq');
-    a.href = '#m' + seq;
-    if (!api.remember) a.onclick = event => {
-      event.preventDefault();
+    const link = el('a','#' + seq,'seq');
+    link.href = '#m' + seq;
+    link.onclick = e => {
+      e.preventDefault();
+      if (api.remember && location.hash !== link.hash) history.pushState(null,'',link.hash);
       reveal(Number(seq));
     };
-    return a;
+    return link;
+  }
+  const relations = createRelations({$,el,avatar,ref,mentions,getBoard:()=>board,getMessages:()=>messages});
+  function show(name) {
+    if (page === 'relations' && name !== page) relations.stop();
+    page = name;
+    for (const button of document.querySelectorAll('[data-page]')) {
+      const active = button.dataset.page === name;
+      $(button.dataset.page).hidden = !active;
+      if (active) button.setAttribute('aria-current','page');
+      else button.removeAttribute('aria-current');
+    }
+    if (name === 'relations') relations.draw();
+  }
+  function go(name) {
+    if (api.remember && location.hash) history.replaceState(null,'',location.pathname+location.search);
+    show(name);
+    window.scrollTo(0,0);
+  }
+  for (const b of document.querySelectorAll('[data-page]')) b.onclick = () => go(b.dataset.page);
+  function memberFeed(name) {
+    $('search').value = '';
+    $('filter').value = name;
+    drawFeed();
+    go('feed');
+  }
+  function taskRows(tasks) {
+    const rows = el('div',undefined,'task-list');
+    for (const name of tasks) {
+      const member = board?.members.find(m => m.name === name);
+      const row = el('div',undefined,'task-row');
+      const button = el('button','@'+name);
+      button.disabled = !member;
+      button.onclick = () => memberFeed(name);
+      row.append(button,el('span',states[member?.state] ?? '待登记','state '+(member?.state ?? '')));
+      rows.append(row);
+    }
+    if (!tasks.length) rows.append(empty('暂无任务'));
+    return rows;
+  }
+  function drawOverview() {
+    const plan = board?.plan, members = board?.members ?? [], groups = plan?.threads ?? [];
+    const done = new Set(members.filter(m=>m.state==='done').map(m=>m.name));
+    const tasks = groups.flatMap(g=>g.tasks);
+    const completed = names => names.filter(n=>done.has(n)).length;
+    $('goal').textContent = plan?.goal.title ?? (board ? '尚未登记计划' : '等待创建 Swarm');
+    $('goal-line').textContent = plan?.goal.line ?? '';
+    $('summary').textContent = board?.summary ?? '';
+    $('progress-label').replaceChildren(el('span',tasks.length && tasks.length===completed(tasks) ? '✓' : '◷','check'),el('strong',completed(tasks)+' / '+tasks.length),' 项任务已完成');
+    $('tasks').replaceChildren(taskRows(tasks));
+    const open = new Set(Array.from($('groups').querySelectorAll('details[open]'),d=>d.dataset.group));
+    $('groups').replaceChildren(...groups.map((g,i)=>{
+      const group = el('details',undefined,'card group'), summary = el('summary');
+      group.dataset.group = String(i); group.open = open.has(String(i));
+      const count = completed(g.tasks), ratio = el('span',undefined,'ratio'), meter = el('progress');
+      meter.max = Math.max(1,g.tasks.length); meter.value = count;
+      ratio.append(meter,count+' / '+g.tasks.length);
+      summary.append(ratio,el('strong',g.title,'dot'+(count && count===g.tasks.length ? ' done' : '')),el('span',g.goal,'desc'));
+      group.append(summary,taskRows(g.tasks)); return group;
+    }));
+    if (!groups.length) $('groups').append(empty('暂无分组'));
+    const team = $('team'); team.replaceChildren();
+    const leader = members.find(m=>m.role==='coordinator');
+    if (leader) {
+      const card = el('button',undefined,'card captain'), copy = el('span');
+      copy.append(el('strong','Coordinator'),el('span',latestByName.get(leader.name)?.text.split('\n')[0].slice(0,105) || '协作负责人','caption'));
+      card.append(avatar(leader.name),copy); card.onclick = () => memberFeed(leader.name); team.append(card);
+    }
+    const crew = el('div',undefined,'crew');
+    for (const m of members.filter(m=>m!==leader)) {
+      const button = el('button'); button.append(avatar(m.name),el('span','@'+m.name));
+      button.onclick = () => memberFeed(m.name); crew.append(button);
+    }
+    if (!members.length) team.append(empty('暂无成员'));
+    team.append(crew);
+  }
+  function drawPeople() {
+    const query = $('people-search').value.trim().toLowerCase();
+    const box = $('roster'); box.replaceChildren();
+    const members = (board?.members ?? []).filter(m=>[m.name,m.role,responsibilities(m)].join(' ').toLowerCase().includes(query));
+    for (const m of members) {
+      const item = el('div',undefined,'person'), content = el('div',undefined,'content'), head = el('div',undefined,'member-head');
+      head.append(el('strong','@'+m.name),el('span',responsibilities(m) || m.role,'role'),el('span',states[m.state] ?? m.state,'keys'));
+      const last = latestByName.get(m.name);
+      content.append(head);
+      if (last) {
+        const excerpt = el('button','#'+last.seq+' · '+last.text,'desc');
+        excerpt.title = '查看最近发言 #'+last.seq;
+        excerpt.onclick = () => ref(last.seq).click();
+        content.append(excerpt);
+      } else content.append(el('span','暂无发言','caption'));
+      item.append(avatar(m.name),content); box.append(item);
+    }
+    if (!members.length) box.append(empty('没有匹配的成员'));
   }
   function article(m) {
-    const item = el('article');
-    item.id = 'm' + m.seq;
-    const meta = el('div', undefined, 'meta');
-    const time = el('time', new Date(m.timestamp).toLocaleString());
-    time.dateTime = m.timestamp;
-    meta.append(ref(m.seq), el('strong', m.from), el('small', m.channel), time);
-    const body = el('p');
+    const item = el('article',undefined,'message');
+    item.id = 'm'+m.seq;
+    const content = el('div',undefined,'content'), meta = el('div',undefined,'meta');
+    const targets = mentions(m);
+    meta.append(el('strong','@'+m.from));
+    if (targets.length) meta.append(el('span','→ '+targets.map(n=>'@'+n).join('、'),'role'));
+    if (m.channel && m.channel !== 'main') meta.append(el('span','#'+m.channel,'role'));
+    const keys = el('span',undefined,'keys'), stamp = new Date(m.timestamp);
+    keys.append(ref(m.seq),' · ',el('time',stamp.toLocaleString([], {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})));
+    meta.append(keys);
+    const body = el('p',undefined,'body');
     let start = 0;
     for (const match of tokens(prose(m.text))) {
-      body.append(m.text.slice(start, match.index));
-      body.append(match[0][0] === '#' ? ref(match[0].slice(1)) :
-        el('mark', match[0], match[0] === '[blocked]' ? 'blocked' : ''));
+      body.append(m.text.slice(start,match.index));
+      body.append(match[0].startsWith('#') ? ref(match[0].slice(1)) : el('mark',match[0]));
       start = match.index + match[0].length;
     }
     body.append(m.text.slice(start));
-    item.append(meta, body);
+    content.append(meta,body);
+    if (m.text.length > 280 || m.text.split('\n').length > 5) {
+      const more = el('button',undefined,'more');
+      const sync = () => {
+        const open = expanded.has(m.seq);
+        body.classList.toggle('clamped',!open);
+        more.textContent = open ? '收起' : '展开全文';
+        more.setAttribute('aria-expanded',String(open));
+      };
+      more.onclick = () => {if (expanded.has(m.seq)) expanded.delete(m.seq); else expanded.add(m.seq); sync();};
+      sync(); content.append(more);
+    }
+    item.append(avatar(m.from),content);
     return item;
   }
-  function drawMessages(reset = false, additions = messages) {
-    const flow = $('messages'), from = $('filter').value;
-    const atEnd = flow.scrollTop + flow.clientHeight >= flow.scrollHeight - 12;
-    if (reset) flow.replaceChildren();
-    flow.querySelector('.quiet')?.remove();
-    flow.append(...additions.filter(m => !from || m.from === from).map(article));
-    if (!flow.childElementCount) flow.append(empty('暂无匹配消息'));
-    if (atEnd && !location.hash) flow.scrollTop = flow.scrollHeight;
+  function drawFeed() {
+    const from = $('filter').value, query = $('search').value.trim().toLowerCase();
+    const items = messages.filter(m=>(!from || m.from===from) && (!query || (m.text+' @'+m.from+' #'+m.seq+' '+m.channel).toLowerCase().includes(query)));
+    $('messages').replaceChildren(...items.map(article));
+    if (!items.length) $('messages').append(empty('没有匹配的消息'));
+    $('latest').disabled = items.length===0;
+  }
+  function reveal(seq) {
+    if (seq>cursor) { pendingJump=seq; return; }
+    show('feed');
+    if (!$('m'+seq)) {
+      $('filter').value=''; $('search').value=''; drawFeed();
+    }
+    $('messages').querySelector('.focused')?.classList.remove('focused');
+    const target = $('m'+seq);
+    target?.classList.add('focused'); target?.scrollIntoView({block:'center'});
+  }
+  function drawShots() {
+    const shots = board?.screenshots ?? [], signature = JSON.stringify(shots);
+    if (signature === shotSignature) return;
+    shotSignature = signature;
+    $('shots').replaceChildren(...shots.map(s=>{
+      const button = el('button',undefined,'shot'), img = el('img');
+      img.loading = 'lazy'; img.alt = s.caption;
+      button.disabled = true;
+      api.imageUrl(selected,s.id).then(url=>{img.src=url;button.disabled=false;}).catch(()=>{img.alt=s.caption+'（不可用）';});
+      button.append(img,el('span','#'+s.seq+' · '+s.caption));
+      button.onclick = () => {
+        $('large').src=img.src; $('large').alt=s.caption; $('caption').textContent=s.caption;
+        $('viewer').showModal();
+      };
+      return button;
+    }));
+    if (!shots.length) $('shots').append(empty('尚无验收截图'));
+  }
+  function draw() {
+    $('title').textContent = board?.title ?? 'Codex Swarm';
+    $('total').textContent = board?.head ?? 0;
+    $('member-count').textContent = board?.members.length ?? 0;
+    const selectedName = $('filter').value;
+    $('filter').replaceChildren(new Option('全部成员',''),...(board?.members ?? []).map(m=>new Option('@'+m.name,m.name)));
+    $('filter').value = selectedName;
+    drawOverview(); drawPeople(); drawFeed(); drawShots();
+    if (page==='relations') relations.draw();
+  }
+  function status(label,live=false) {
+    $('status').textContent=label; $('status').dataset.state=live?'live':'idle';
+  }
+  function reset() {
+    board=undefined; cursor=0; dataSignature=undefined; shotSignature=undefined;
+    pendingJump=0; messages.length=0; latestByName.clear(); expanded.clear(); relations.reset();
+    $('filter').value=''; $('search').value=''; $('people-search').value='';
+    $('progress').open=false; $('groups').replaceChildren();
+    draw();
+  }
+  async function refresh() {
+    const current = ++revision;
+    try {
+      const {boards:list,unavailable} = await api.history();
+      if (current!==revision) return;
+      if (!selected) selected=list[0]?.swarm_id;
+      const signature = JSON.stringify(list);
+      if (historySignature!==signature) {
+        historySignature=signature;
+        $('history').replaceChildren(...list.map(b=>new Option(b.title,b.swarm_id)));
+        $('history').hidden=list.length<2;
+      }
+      $('history').value=selected ?? '';
+      const warning = unavailable.length ? '暂时无法读取的 Swarm：'+unavailable.join('、') : '';
+      if (!selected || unavailable.includes(selected)) {
+        reset(); status('待命'); $('notice').textContent=warning; return;
+      }
+      let data;
+      do {
+        data=await api.board(selected,cursor);
+        if (current!==revision) return;
+        for (const m of data.messages) { messages.push(m);latestByName.set(m.from,m);cursor=m.seq; }
+      } while (data.messages.length && cursor<data.head);
+      const {messages:batch,...details}=data;
+      board=details;
+      const next=JSON.stringify(details);
+      if (next!==dataSignature) {dataSignature=next;draw();}
+      if (pendingJump && pendingJump<=cursor) {const seq=pendingJump;pendingJump=0;reveal(seq);}
+      status(board.status==='completed'?'已归档':'实时',board.status!=='completed');
+      $('notice').textContent=warning;
+    } catch (error) {
+      if (current===revision) {status('连接中断');$('notice').textContent=error.message;}
+    }
+  }
+  function selectBoard(id) {
+    if (!id || id===selected) return;
+    selected=id; revision++; api.remember?.(id);
+    reset(); go('overview'); status('连接中'); refresh();
   }
   function jump() {
     const match = /^#m(\d+)$/.exec(location.hash);
     if (match) reveal(Number(match[1]));
   }
-  function reveal(seq) {
-    if (seq > cursor) return;
-    if (!$('m' + seq) && $('filter').value) {
-      $('filter').value = '';
-      drawMessages(true);
-    }
-    $('m' + focused)?.classList.remove('focused');
-    const target = $('m' + seq);
-    target?.classList.add('focused');
-    target?.scrollIntoView({ block: 'nearest' });
-    focused = seq;
-  }
-  async function refresh() {
-    const current = ++revision;
-    try {
-      const { boards: list, unavailable } = await api.history();
-      if (current !== revision) return;
-      const warning = unavailable.length ? '暂时无法读取的 Swarm：' + unavailable.join('、') : '';
-      if (!selected) selected = list[0]?.swarm_id;
-      if (changed('history', list)) options($('history'), list.map(s => [s.title, s.swarm_id]), selected ?? '');
-      if (!selected || unavailable.includes(selected)) {
-        $('notice').textContent = warning || '尚无 Swarm';
-        return;
-      }
-      do {
-        const data = await api.board(selected, cursor);
-        if (current !== revision) return;
-        board = data;
-        drawDetails(board);
-        if (board.messages.length) {
-          messages.push(...board.messages);
-          cursor = messages.at(-1).seq;
-          drawMessages(false, board.messages);
-        } else if (!messages.length) drawMessages(true);
-        if (!focused && location.hash) jump();
-      } while (cursor < board.head);
-      $('notice').textContent = warning;
-    } catch (error) {
-      if (current === revision) $('notice').textContent = error.message;
-    }
-  }
-  function selectBoard(id) {
-    if (!id || id === selected) return;
-    selected = id;
-    api.remember?.(id);
-    revision++; focused = 0; cursor = 0;
-    cache.clear(); messages.length = 0; $('filter').value = ''; drawMessages(true);
-    refresh();
-  }
-  $('history').onchange = () => selectBoard($('history').value);
-  $('filter').onchange = () => drawMessages(true);
-  window.addEventListener('hashchange', jump);
-  async function poll() { await refresh(); setTimeout(poll, 2000); }
+  $('history').onchange=()=>selectBoard($('history').value);
+  $('filter').onchange=drawFeed; $('search').oninput=drawFeed; $('people-search').oninput=drawPeople;
+  $('latest').onclick=()=>$('messages').querySelector('article:last-of-type')?.scrollIntoView({block:'center'});
+  window.addEventListener('hashchange',jump);
+  jump();
+  async function poll() {await refresh();setTimeout(poll,2000);}
   poll();
   return selectBoard;
 }

@@ -43,7 +43,7 @@ export async function startPanel() {
   }
   try {
     await request('ui/initialize', {
-      appInfo: { name: 'codex-swarm', version: '0.2.0' }, appCapabilities: {}, protocolVersion: '2026-01-26',
+      appInfo: { name: 'codex-swarm', version: '0.3.0' }, appCapabilities: {}, protocolVersion: '2026-01-26',
     });
     send({ method: 'ui/notifications/initialized', params: {} });
     selectBoard = mountBoard({
@@ -56,7 +56,7 @@ export async function startPanel() {
         if (!image) throw new Error('截图不可用');
         return 'data:' + image.mimeType + ';base64,' + image.data;
       },
-    }, prose, tokens);
+    }, prose, tokens, mountRelations);
   } catch (error) {
     document.getElementById('notice').textContent = error.message;
   }

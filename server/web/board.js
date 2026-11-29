@@ -1,4 +1,5 @@
 import { mountBoard } from './board-view.mjs';
+import { mountRelations } from './relations.mjs';
 import { prose, tokens } from './text.mjs';
 
 async function get(path) {
@@ -13,4 +14,4 @@ mountBoard({
   board: (id, since) => get('/api/swarms/' + id + '?since=' + since),
   imageUrl: async (id, image) => '/api/swarms/' + id + '/images/' + image,
   remember: id => history.replaceState(null, '', '?swarm=' + encodeURIComponent(id)),
-}, prose, tokens);
+}, prose, tokens, mountRelations);

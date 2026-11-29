@@ -3,17 +3,22 @@ import { ensureDashboard, dashboardUrl } from './dashboard-process.mjs';
 import { databasePath } from './store.mjs';
 
 export const panelResource = {
-  uri: 'ui://codex-swarm/board-v1.html', name: 'Swarm 看板', mimeType: 'text/html;profile=mcp-app',
+  uri: 'ui://codex-swarm/board-v2.html', name: 'Swarm 看板', mimeType: 'text/html;profile=mcp-app',
 };
 
 export async function panelHtml() {
   const asset = name => readFile(new URL('./web/' + name, import.meta.url), 'utf8');
-  const [page, css, text, view, bridge] = await Promise.all(
-    ['index.html', 'board.css', 'text.mjs', 'board-view.mjs', 'panel-bridge.mjs'].map(asset));
-  // These three leaf modules have no imports; the iframe can run them as a single inline module.
-  return page.replace('<link rel="stylesheet" href="/board.css">', () => '<style>' + css + '</style>')
+  const [page, css, text, graph, view, bridge] = await Promise.all(
+    ['index.html', 'board.css', 'text.mjs', 'relations.mjs', 'board-view.mjs', 'panel-bridge.mjs'].map(asset));
+  // Embed the artwork for the sandboxed panel alongside its styles and scripts.
+  let styles = css;
+  for (const name of ['worker', 'coordinator']) {
+    const data = await readFile(new URL('./web/' + name + '.png', import.meta.url));
+    styles = styles.replace('/' + name + '.png', 'data:image/png;base64,' + data.toString('base64'));
+  }
+  return page.replace('<link rel="stylesheet" href="/board.css">', () => '<style>' + styles + '</style>')
     .replace('<script src="/board.js" type="module"></script>', () =>
-      '<script type="module">' + [text, view, bridge, 'startPanel();'].join('\n') + '</script>');
+      '<script type="module">' + [text, graph, view, bridge, 'startPanel();'].join('\n') + '</script>');
 }
 
 export async function readPanelData({ swarm_id, since = 0, image_id }) {
