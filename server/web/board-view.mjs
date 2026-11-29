@@ -12,6 +12,7 @@ export function mountBoard(api, prose, tokens, createRelations) {
   const messages = [], latestByName = new Map(), expanded = new Set();
   const targetCache = new WeakMap();
   let selected = api.initialSwarm, board, revision = 0, cursor = 0;
+  let workspace = api.initialWorkspace || '', deleteTarget;
   let page = 'overview', dataSignature, historySignature, shotSignature, pendingJump = 0;
 
   function avatar(name) {
@@ -80,7 +81,7 @@ export function mountBoard(api, prose, tokens, createRelations) {
     const completed = names => names.filter(n=>done.has(n)).length;
     $('goal').textContent = plan?.goal.title ?? (board ? '尚未登记计划' : '等待创建 Swarm');
     $('goal-line').textContent = plan?.goal.line ?? '';
-    $('summary').textContent = board?.summary ?? '';
+    $('summary').textContent = board?.summary && board.status === 'running' ? '上次验收总结 · ' + board.summary : board?.summary ?? '';
     $('progress-label').replaceChildren(el('span',tasks.length && tasks.length===completed(tasks) ? '✓' : '◷','check'),el('strong',completed(tasks)+' / '+tasks.length),' 项任务已完成');
     $('tasks').replaceChildren(taskRows(tasks));
     const open = new Set(Array.from($('groups').querySelectorAll('details[open]'),d=>d.dataset.group));
@@ -198,6 +199,7 @@ export function mountBoard(api, prose, tokens, createRelations) {
     if (!shots.length) $('shots').append(empty('尚无验收截图'));
   }
   function draw() {
+    $('delete-board').disabled = !board;
     $('title').textContent = board?.title ?? 'Codex Swarm';
     $('total').textContent = board?.head ?? 0;
     $('member-count').textContent = board?.members.length ?? 0;
@@ -211,6 +213,8 @@ export function mountBoard(api, prose, tokens, createRelations) {
     $('status').textContent=label; $('status').dataset.state=live?'live':'idle';
   }
   function reset() {
+    if ($('viewer').open) $('viewer').close();
+    $('large').removeAttribute('src'); $('caption').textContent='';
     board=undefined; cursor=0; dataSignature=undefined; shotSignature=undefined;
     pendingJump=0; messages.length=0; latestByName.clear(); expanded.clear(); relations.reset();
     $('filter').value=''; $('search').value=''; $('people-search').value='';
@@ -222,12 +226,34 @@ export function mountBoard(api, prose, tokens, createRelations) {
     try {
       const {boards:list,unavailable} = await api.history();
       if (current!==revision) return;
-      if (!selected) selected=list[0]?.swarm_id;
-      const signature = JSON.stringify(list);
+      const key = api.workspaceKey(workspace);
+      const filtered = list.filter(b => !key || api.workspaceKey(b.workspace) === key);
+      const previous = selected;
+      if (!filtered.some(b => b.swarm_id === selected)) selected = filtered[0]?.swarm_id;
+      if (previous !== selected) {
+        if (previous) { reset(); show('overview'); }
+        api.remember?.(selected, workspace);
+      }
+      const signature = JSON.stringify([workspace, list.map(b => [b.swarm_id,b.title,b.workspace])]);
       if (historySignature!==signature) {
         historySignature=signature;
-        $('history').replaceChildren(...list.map(b=>new Option(b.title,b.swarm_id)));
-        $('history').hidden=list.length<2;
+        const paths = new Map(list.map(b => [api.workspaceKey(b.workspace), b.workspace]));
+        if (key && !paths.has(key)) paths.set(key, workspace);
+        const leaf = path => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+        const counts = new Map();
+        for (const path of paths.values()) counts.set(leaf(path).toLowerCase(), (counts.get(leaf(path).toLowerCase()) ?? 0) + 1);
+        const options = Array.from(paths, ([id,path]) => {
+          const short = leaf(path);
+          const option = new Option(counts.get(short.toLowerCase()) > 1 ? path : short, path);
+          option.title = path;
+          option.selected = id === key;
+          return option;
+        });
+        $('workspace').replaceChildren(new Option('全部目录',''), ...options);
+        $('workspace').value = paths.get(key) ?? '';
+        $('workspace').title = workspace || '全部目录';
+        $('history').replaceChildren(...filtered.map(b=>new Option(b.title,b.swarm_id)));
+        $('history').hidden=!filtered.length;
       }
       $('history').value=selected ?? '';
       const warning = unavailable.length ? '暂时无法读取的 Swarm：'+unavailable.join('、') : '';
@@ -251,15 +277,49 @@ export function mountBoard(api, prose, tokens, createRelations) {
       if (current===revision) {status('连接中断');$('notice').textContent=error.message;}
     }
   }
-  function selectBoard(id) {
-    if (!id || id===selected) return;
-    selected=id; revision++; api.remember?.(id);
+  function selectBoard(id, directory = workspace) {
+    if (id===selected && directory===workspace) return;
+    workspace=directory; selected=id; revision++; api.remember?.(id,workspace);
     reset(); go('overview'); status('连接中'); refresh();
   }
   function jump() {
     const match = /^#m(\d+)$/.exec(location.hash);
     if (match) reveal(Number(match[1]));
   }
+  $('workspace').onchange = () => selectBoard(undefined, $('workspace').value);
+  function describeDelete(target) {
+    $('delete-name').textContent = target.title;
+    $('delete-id').textContent = target.swarm_id;
+    $('delete-workspace').textContent = target.workspace;
+    const running = target.status === 'running';
+    $('delete-state').textContent = running ? '运行中' : '已归档';
+    $('delete-confirm').textContent = running ? '确认强制删除运行中记录' : '确认删除';
+  }
+  $('delete-board').onclick = () => {
+    if (!board) return;
+    deleteTarget = board;
+    describeDelete(deleteTarget);
+    $('delete-error').textContent = '';
+    $('delete-dialog').showModal();
+  };
+  $('delete-cancel').onclick = () => $('delete-dialog').close();
+  $('delete-confirm').onclick = async () => {
+    const target = deleteTarget;
+    $('delete-confirm').disabled = true;
+    try {
+      await api.remove(target.swarm_id, target.status === 'running');
+      $('delete-dialog').close();
+      await refresh();
+    } catch (error) {
+      $('delete-error').textContent = error.message;
+      if (error.message.includes('Swarm 正在运行')) {
+        deleteTarget = {...target, status:'running'};
+        describeDelete(deleteTarget);
+      }
+    } finally {
+      $('delete-confirm').disabled = false;
+    }
+  };
   $('history').onchange=()=>selectBoard($('history').value);
   $('filter').onchange=drawFeed; $('search').oninput=drawFeed; $('people-search').oninput=drawPeople;
   $('latest').onclick=()=>$('messages').querySelector('article:last-of-type')?.scrollIntoView({block:'center'});

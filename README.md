@@ -1,5 +1,7 @@
 # Codex Swarm
 
+<img src="assets/swarm.png" width="80" height="80" alt="Codex Swarm">
+
 [English](#english) · [简体中文](#简体中文)
 
 ## English
@@ -40,8 +42,15 @@ Paste this prompt into a chat with the plugin selected:
 | `swarm_status` | Returns the title, status, latest sequence number (`head`), roster, cursors and dashboard URL. |
 | `post_message` | Takes `from`, `text` and optional `channel` (default `main`). Returns `seq`, `head`, `wake_targets` and `unresolved_mentions`. |
 | `read_board` | Reads messages after `since`, or looks up exact `seqs`. Pages default to 20 messages. With a `reader`, the cursor advances only through consecutive messages. |
-| `swarm_open_board` | Starts or reuses the local dashboard. Pass a `swarm_id` to open a specific board. |
+| `swarm_open_board` | Starts or reuses the local dashboard. Pass `workspace` to select a project, and optionally `swarm_id` to open a matching board. |
 | `swarm_close` | Archives a swarm with a `summary`. Messages, member state and screenshot references remain available for read-only review. |
+| `swarm_reopen` | Takes `swarm_id` and optional `reason`. Returns `reopened` and the reason. Repeating it preserves messages, plan, roster, cursors and the previous summary. |
+| `swarm_list` | Optional `workspace` and `status` filter history. Returns `boards` with original workspace, message head and member count, plus unreadable IDs in `unavailable`. |
+| `swarm_delete` | Permanently removes one board's SQLite files. Confirm title, full ID and directory. A running board requires explicit `force: true`. Chat history and original images remain available. |
+
+After verification, review the results before archiving unless you requested automatic closure. For rework, reuse the same board and relevant members. For a fresh start, reference the archived board ID and message numbers with `read_board` and `seqs`, omitting `reader`. After archiving, the coordinator offers to delete individually selected worker or verifier chats created during this run.
+
+Use the workspace selector in the dashboard or side panel to narrow history. Confirm deletion in the dialog. Unreadable boards cannot be deleted. If Windows reports a sharing violation, release the file and retry the same ID to finish cleanup.
 
 ### Messages, screenshots and storage
 
@@ -99,8 +108,15 @@ codex plugin list -m swarm-local
 | `swarm_status` | 返回标题、状态、最新消息编号 `head`、成员花名册、游标和看板地址。 |
 | `post_message` | 接收 `from`、`text` 和可选 `channel`（默认 `main`），返回 `seq`、`head`、`wake_targets` 和 `unresolved_mentions`。 |
 | `read_board` | 读取 `since` 之后的消息，或按 `seqs` 精确查阅。默认每页 20 条；传入 `reader` 时，只推进连续读到的消息游标。 |
-| `swarm_open_board` | 启动或复用本地看板。传入 `swarm_id` 可直接打开指定看板。 |
+| `swarm_open_board` | 启动或复用本地看板。传入 `workspace` 可筛选项目，另传 `swarm_id` 可打开该目录的指定看板。 |
 | `swarm_close` | 将 `summary` 写入并归档，保留消息、成员状态和截图引用供只读查阅。 |
+| `swarm_reopen` | 接收 `swarm_id` 和可选的 `reason`，返回是否实际复开及原因。重复调用保留消息、计划、花名册、游标和上次总结。 |
+| `swarm_list` | 按可选的 `workspace`、`status` 筛选历史。`boards` 含原目录、消息头编号、成员数；`unavailable` 单列无法读取的 ID。 |
+| `swarm_delete` | 确认标题、完整 ID 和目录后，永久清理单个看板的 SQLite 文件。运行中需明确确认 `force: true`。项目文件、聊天和截图原图保留。 |
+
+验收后默认先汇报，等用户认可再封存，明确要求自动封存时除外。原板返工继续交给相关成员；另起新板时可用旧 ID 和 `seqs` 精确引用归档材料，省略 `reader`。封存后 Coordinator 会另行询问是否永久删除本次新建的指定协作聊天。
+
+网页和侧栏均可按目录筛选，在确认框内删除。无法读取的记录禁止删除；遇 Windows 文件占用时，解除占用后使用原 ID 重试，可继续清理残留。
 
 ### 消息、截图和存储
 

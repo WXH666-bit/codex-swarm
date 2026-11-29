@@ -5,8 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { root, openDatabase } from './store.mjs';
 
 const record = join(root, 'dashboard.json');
-export function dashboardUrl(port, id) {
-  return 'http://127.0.0.1:' + port + '/' + (id ? '?swarm=' + encodeURIComponent(id) : '');
+export function dashboardUrl(port, id, workspace) {
+  const url = new URL('http://127.0.0.1:' + port);
+  if (id) url.searchParams.set('swarm', id);
+  if (workspace) url.searchParams.set('workspace', workspace);
+  return url.href;
 }
 export function savedDashboard() {
   try { return JSON.parse(readFileSync(record, 'utf8')); }
@@ -19,9 +22,9 @@ async function live() {
   const info = savedDashboard();
   if (!Number.isInteger(info?.port) || info.port < 1 || info.port > 65535) return null;
   try {
-    const response = await fetch(dashboardUrl(info.port) + 'health', { signal: AbortSignal.timeout(1200), redirect: 'error' });
+    const response = await fetch(dashboardUrl(info.port) + 'health?version=1', { signal: AbortSignal.timeout(1200), redirect: 'error' });
     const health = await response.json();
-    return response.ok && health.service === 'codex-swarm' && health.pid === info.pid ? info : null;
+    return response.ok && health.version === '0.4.0' && health.service === 'codex-swarm' && health.pid === info.pid ? info : null;
   } catch { return null; }
 }
 

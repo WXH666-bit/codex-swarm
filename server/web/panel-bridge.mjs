@@ -1,6 +1,6 @@
-// Runs inside the MCP App iframe. The host forwards these read-only calls to this plugin.
+// Runs inside the MCP App iframe. The host forwards these tool calls to this plugin.
 export async function startPanel() {
-  let nextId = 0, origin = '*', selected, selectBoard;
+  let nextId = 0, origin = '*', selected, workspace, selectBoard;
   const pending = new Map();
   function send(message) {
     window.parent.postMessage({ jsonrpc: '2.0', ...message }, origin);
@@ -29,25 +29,30 @@ export async function startPanel() {
       else job.resolve(msg.result);
     } else if (msg.method === 'ui/notifications/tool-input') {
       selected = msg.params?.arguments?.swarm_id;
-      if (selected) selectBoard?.(selected);
+      workspace = msg.params?.arguments?.workspace;
+      selectBoard?.(selected, workspace ?? '');
     } else if (msg.method === 'ui/resource-teardown' && msg.id !== undefined) {
       send({ id: msg.id, result: {} });
     } else if (msg.method === 'ping' && msg.id !== undefined) {
       send({ id: msg.id, result: {} });
     }
   });
-  async function read(args) {
-    const result = await request('tools/call', { name: 'swarm_board_data', arguments: args });
+  async function call(name, args) {
+    const result = await request('tools/call', { name, arguments: args });
     if (result.isError) throw new Error(result.content?.[0]?.text || '看板读取失败');
     return result;
   }
+  const read = args => call('swarm_board_data', args);
   try {
     await request('ui/initialize', {
-      appInfo: { name: 'codex-swarm', version: '0.3.0' }, appCapabilities: {}, protocolVersion: '2026-01-26',
+      appInfo: { name: 'codex-swarm', version: '0.4.0' }, appCapabilities: {}, protocolVersion: '2026-01-26',
     });
     send({ method: 'ui/notifications/initialized', params: {} });
     selectBoard = mountBoard({
       initialSwarm: selected,
+      initialWorkspace: workspace,
+      workspaceKey,
+      remove: (swarm_id, force) => call('swarm_delete', {swarm_id, force}),
       history: async () => (await read({})).structuredContent,
       board: async (swarm_id, since) => (await read({ swarm_id, since })).structuredContent,
       imageUrl: async (swarm_id, image_id) => {

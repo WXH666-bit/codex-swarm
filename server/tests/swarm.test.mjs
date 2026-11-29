@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { coordinatorId } from '../contracts.mjs';
+import { exerciseHistory, exerciseHistoryUI } from './history-cases.mjs';
 import { client } from './client.mjs';
 import { openDatabase } from '../store.mjs';
 
@@ -80,7 +81,7 @@ test('Codex Swarm 本地验收', async t => {
     assert.equal(marketplace.name, 'swarm-local');
     assert.deepEqual(portable, { type: 'stdio', ...legacy });
     const expected = ['swarm_init','swarm_set_plan','swarm_register','swarm_update_member','swarm_status',
-      'post_message','read_board','swarm_open_board','swarm_close','swarm_board_data'];
+      'post_message','read_board','swarm_open_board','swarm_close','swarm_reopen','swarm_list','swarm_delete','swarm_board_data'];
     await Promise.all(pool.map(async proc => {
       const init = await proc.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
       assert.equal(init.result.protocolVersion, '2025-11-25');
@@ -93,6 +94,7 @@ test('Codex Swarm 本地验收', async t => {
       assert.equal((await proc.request('missing/method', {})).error.code, -32601);
       await assert.rejects(proc.call('post_message', {}), /缺少参数/);
     }));
+    assert.deepEqual(await c.call('swarm_list'), {boards:[],unavailable:[]});
     await assert.rejects(access(data), { code: 'ENOENT' });
   });
 
@@ -271,6 +273,8 @@ test('Codex Swarm 本地验收', async t => {
     assert.equal((await fetch(base + '/api/swarms/' + swarm_id)).status, 200);
   });
 
+  await exerciseHistory(t, {c, peer:pool[1], swarm_id, data, tmp, base, missingBoard, damagedBoard});
+
   let panelPage;
   await t.test('可固定的聊天入口、UI 资源及只读面板调用', async () => {
     const catalog = (await c.request('tools/list')).result.tools;
@@ -284,6 +288,11 @@ test('Codex Swarm 本地验收', async t => {
     const [resource] = (await c.request('resources/read', { uri })).result.contents;
     assert.equal(resource.mimeType, 'text/html;profile=mcp-app');
     panelPage = resource.text;
+    const alias = 'ui://codex-swarm/board-v1.html';
+    const old = (await c.request('resources/read', {uri:alias})).result.contents[0];
+    assert.equal(old.uri, alias);
+    assert.equal(old.text, panelPage);
+    assert.deepEqual(catalog.find(t => t.name==='swarm_delete')._meta.ui.visibility, ['app','model']);
     assert.equal((await c.request('resources/read', { uri: 'ui://unknown' })).error.code, -32002);
     assert.ok((await c.call('swarm_board_data', {})).boards.some(b => b.swarm_id === swarm_id));
     assert.equal((await c.call('swarm_board_data', { swarm_id })).status, 'completed');
@@ -302,6 +311,8 @@ test('Codex Swarm 本地验收', async t => {
       page.on('pageerror', e => errors.push(e.message));
       await page.goto(base + '/?swarm=' + swarm_id);
       await page.getByRole('heading', { name: '消息验收' }).waitFor();
+      await page.locator('.board-brand img').evaluate(img => img.decode());
+      assert.equal(await page.locator('.board-brand img').evaluate(img => img.naturalWidth), 256);
       await page.locator('#notice').filter({ hasText: damagedBoard }).waitFor();
       await page.emulateMedia({ colorScheme: 'dark' });
       assert.equal(await page.locator('body').evaluate(n => getComputedStyle(n).backgroundColor), 'rgb(255, 255, 255)');
@@ -346,7 +357,11 @@ test('Codex Swarm 本地验收', async t => {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       // Render the resource in a sandbox. All data comes through the real stdio tool.
       await page.goto('about:blank');
-      await page.exposeFunction('swarmTestCall', async params => (await c.request('tools/call', params)).result);
+      const deletes = [];
+      await page.exposeFunction('swarmTestCall', async params => {
+        if (params.name === 'swarm_delete') deletes.push(params.arguments);
+        return (await c.request('tools/call', params)).result;
+      });
       await page.evaluate(({ html, id }) => {
         const frame = document.createElement('iframe');
         frame.setAttribute('sandbox', 'allow-scripts');
@@ -363,6 +378,8 @@ test('Codex Swarm 本地验收', async t => {
       }, { html: panelPage, id: swarm_id });
       const tab = page.frameLocator('iframe');
       await tab.getByRole('heading', { name: '消息验收' }).waitFor();
+      await tab.locator('.board-brand img').evaluate(img => img.decode());
+      assert.equal(await tab.locator('.board-brand img').evaluate(img => img.naturalWidth), 256);
       await tab.locator('[data-page=relations]').click();
       await tab.locator('svg.map').waitFor();
       await tab.locator('[data-page=people]').click();
@@ -373,6 +390,7 @@ test('Codex Swarm 本地验收', async t => {
       await tab.getByRole('button', { name: '关闭' }).click();
       await tab.locator('#history').selectOption(other);
       await tab.getByRole('heading', { name: '历史验收' }).waitFor();
+      await exerciseHistoryUI({page,tab,c,base,tmp,deletes,swarm_id});
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

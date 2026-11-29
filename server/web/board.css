@@ -1,4 +1,13 @@
 *{box-sizing:border-box}
+.board-brand{display:flex;align-items:center;gap:10px;min-width:0}.board-brand img{flex:none;border-radius:7px}
+.history-controls,.dialog-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%}
+.history-controls select{min-width:0;max-width:min(100%,180px);font-size:13px}
+#delete-board,#delete-confirm{color:#99332e}
+#delete-dialog{max-width:min(90vw,460px);overflow-wrap:anywhere}
+#delete-dialog dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px}
+#delete-dialog dd{margin:0}#delete-dialog dt{color:#676971}
+.dialog-actions{justify-content:flex-end;margin-top:16px}
+#delete-confirm{background:#fff1f0}#delete-error{color:#99332e}
 :root{color-scheme:only light;font-family:"Inter","Segoe UI","Microsoft YaHei UI",sans-serif;color:#18181b;background:#fff;font-size:15px;line-height:1.55}
 html,body,header,main,section,dialog{background:#fff;color:#18181b}body{margin:0}button,input,select{font:inherit;color:inherit}button,select,summary{cursor:pointer}button{background:white;border:0;padding:.4rem .65rem;border-radius:7px}button:hover,summary:hover{background:#f7f7f8}button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible,summary:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #386cb4;outline-offset:2px}[hidden]{display:none!important}
 .shell{width:min(100% - 48px,1040px);margin:auto}header{border-bottom:1px solid #e9e9ec}.mast,.navigation,.toolbar,.playback,.graph-bar,.dialog-head,.member-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.mast{padding:19px 0 12px}h1,h2,h3,p{margin:0}h1{font-size:20px;line-height:1.35;font-weight:650;letter-spacing:-.035em;overflow-wrap:anywhere}#status{font-size:13px;color:#60656c;white-space:nowrap}#status:before,.dot:before{content:"";display:inline-block;width:7px;height:7px;background:#a3a4a9;border-radius:50%;margin-right:6px;vertical-align:.09em}#status[data-state=live]:before,.dot.done:before{background:#608e54}.navigation{flex-wrap:wrap;gap:0 12px}nav{display:flex;gap:24px}nav button{padding:10px 0;border-radius:0;color:#65666f;border-bottom:2px solid transparent;white-space:nowrap}nav button[aria-current=page]{color:#151518;border-color:#17171a}nav span{font-size:.9em;margin-left:2px;font-variant-numeric:tabular-nums}select{border:1px solid #e2e2e5;border-radius:7px;padding:6px 9px;background:#fff;max-width:100%}#history{max-width:min(100%,200px);font-size:12px;color:#5d6069;margin-bottom:3px}

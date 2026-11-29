@@ -4,19 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="only light">
+  <link rel="icon" href="/swarm.png" type="image/png">
   <title>Codex Swarm</title>
   <link rel="stylesheet" href="/board.css">
   <script src="/board.js" type="module"></script>
 </head>
 <body>
   <header><div class="shell">
-    <div class="mast"><h1 id="title">Codex Swarm</h1><span id="status">连接中</span></div>
+    <div class="mast"><div class="board-brand"><img src="/swarm.png" width="32" height="32" alt=""><h1 id="title">Codex Swarm</h1></div><span id="status">连接中</span></div>
     <div class="navigation"><nav aria-label="看板页面">
       <button data-page="overview" aria-current="page">概览</button>
       <button data-page="feed">看板 <span id="total">0</span></button>
       <button data-page="people">成员 <span id="member-count">0</span></button>
       <button data-page="relations">关系图</button>
-    </nav><select id="history" aria-label="切换 Swarm" hidden></select></div>
+    </nav><div class="history-controls">
+      <select id="workspace" aria-label="筛选目录"><option value="">全部目录</option></select>
+      <select id="history" aria-label="切换 Swarm" hidden></select>
+      <button id="delete-board" disabled>删除当前记录</button>
+    </div></div>
   </div></header>
   <main class="shell"><div id="notice" role="status"></div>
     <section id="overview"><div class="card goal"><small>目标</small><h2 id="goal">等待协作计划</h2><p id="goal-line"></p></div>
@@ -36,5 +41,13 @@
       <div id="graph"></div><div id="graph-detail" class="card" hidden></div>
     </section>
   </main>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <h2 id="delete-title">删除当前记录？</h2>
+    <dl><dt>标题</dt><dd id="delete-name"></dd><dt>ID</dt><dd id="delete-id"></dd>
+    <dt>所属目录</dt><dd id="delete-workspace"></dd><dt>状态</dt><dd id="delete-state"></dd></dl>
+    <p>将永久清理这块看板的 SQLite 数据。项目代码、聊天和截图原图会保留。</p>
+    <p id="delete-error" role="status"></p>
+    <div class="dialog-actions"><button id="delete-cancel" autofocus>取消</button><button id="delete-confirm">确认删除</button></div>
+  </dialog>
   <dialog id="viewer"><div class="dialog-head"><p id="caption"></p><form method="dialog"><button autofocus>关闭</button></form></div><img id="large" alt="验收截图"></dialog>
 </body></html>

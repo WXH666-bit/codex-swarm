@@ -8,21 +8,24 @@ export const panelResource = {
 
 export async function panelHtml() {
   const asset = name => readFile(new URL('./web/' + name, import.meta.url), 'utf8');
-  const [page, css, text, graph, view, bridge] = await Promise.all(
-    ['index.html', 'board.css', 'text.mjs', 'relations.mjs', 'board-view.mjs', 'panel-bridge.mjs'].map(asset));
+  const [page, css, text, paths, graph, view, bridge] = await Promise.all(
+    ['index.html', 'board.css', 'text.mjs', 'workspace.mjs', 'relations.mjs', 'board-view.mjs', 'panel-bridge.mjs'].map(asset));
   // Embed the artwork for the sandboxed panel alongside its styles and scripts.
   let styles = css;
   for (const name of ['worker', 'coordinator']) {
     const data = await readFile(new URL('./web/' + name + '.png', import.meta.url));
     styles = styles.replace('/' + name + '.png', 'data:image/png;base64,' + data.toString('base64'));
   }
-  return page.replace('<link rel="stylesheet" href="/board.css">', () => '<style>' + styles + '</style>')
+  const logo = await readFile(new URL('../assets/swarm.png', import.meta.url));
+  const brandedPage = page.replaceAll('"/swarm.png"', '"data:image/png;base64,' + logo.toString('base64') + '"');
+  return brandedPage.replace('<link rel="stylesheet" href="/board.css">', () => '<style>' + styles + '</style>')
     .replace('<script src="/board.js" type="module"></script>', () =>
-      '<script type="module">' + [text, graph, view, bridge, 'startPanel();'].join('\n') + '</script>');
+      '<script type="module">' + [text, paths, graph, view, bridge, 'startPanel();'].join('\n') + '</script>');
 }
 
-export async function readPanelData({ swarm_id, since = 0, image_id }) {
+export async function readPanelData({ swarm_id, workspace, since = 0, image_id }) {
   let path = 'api/swarms?include=unavailable';
+  if (workspace) path += '&workspace=' + encodeURIComponent(workspace);
   if (swarm_id) {
     databasePath(swarm_id); // The local API accepts only validated swarm and image IDs.
     path = 'api/swarms/' + swarm_id + (image_id ? '/images/' + image_id : '?since=' + since);

@@ -1,14 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseMessage, recipients } from './messages.mjs';
 
-export const root = process.env.CODEX_SWARM_DATA_DIR || join(homedir(), '.codex', 'swarm-data');
+import { workspaceKey } from './web/workspace.mjs';
+
+export const root = resolve(process.env.CODEX_SWARM_DATA_DIR || join(homedir(), '.codex', 'swarm-data'));
 const validId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 export function databasePath(id) {
-  if (!validId.test(id)) throw new Error('无效 swarm_id');
+  if (typeof id !== 'string' || id.length !== 36 || !validId.test(id)) throw new Error('无效 swarm_id');
   return join(root, id, 'board.sqlite');
 }
 
@@ -62,12 +64,43 @@ export function createBoard({ title, workspace }, threadId) {
   return id;
 }
 
-export function withBoard(id, write, fn) {
+function ensureRealDirectory(dir) {
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink() || relative(realpathSync.native(dir), dir) !== '')
+    throw new Error('拒绝链接或非直属的数据目录');
+}
+
+function checkSqliteFile(file) {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1))
+    throw new Error('拒绝链接或异常 SQLite 文件');
+}
+
+// Hold the cross-process lock until the board connection has actually closed.
+function withLifecycleLock(work) {
+  ensureRealDirectory(root);
+  const file = join(root, 'lifecycle-lock.sqlite');
+  for (const suffix of ['', '-wal', '-shm', '-journal']) checkSqliteFile(file + suffix);
+  const lock = openDatabase(file);
+  try { return transaction(lock, true, work); }
+  finally { lock.close(); }
+}
+
+function accessBoard(id, write, fn) {
   const path = databasePath(id);
+  if (!existsSync(dirname(path))) throw new Error('找不到 swarm');
+  ensureRealDirectory(dirname(path));
+  for (const suffix of ['', '-wal', '-shm', '-journal']) checkSqliteFile(path + suffix);
   if (!existsSync(path)) throw new Error('找不到 swarm');
   const db = openDatabase(path);
   try { return transaction(db, write, () => fn(db)); }
   finally { db.close(); }
+}
+
+export function withBoard(id, write, fn) {
+  databasePath(id);
+  if (!existsSync(root)) throw new Error('找不到 swarm');
+  return withLifecycleLock(() => accessBoard(id, write, fn));
 }
 
 const head = db => db.prepare('SELECT COALESCE(MAX(seq),0) AS head FROM messages').get().head;
@@ -84,20 +117,77 @@ export function overview(db, id) {
   return { ...row, plan: row.plan ? JSON.parse(row.plan) : null, swarm_id: id, head: head(db), members: members(db) };
 }
 
-export function listBoards() {
+function boardRecord(db) {
+  const row = db.prepare('SELECT title,workspace,status,created FROM swarm').get();
+  if (!row || typeof row.title !== 'string' || typeof row.workspace !== 'string' ||
+      typeof row.created !== 'string' || !['running','completed'].includes(row.status))
+    throw new Error('历史记录不可用');
+  return { ...row, head: head(db), member_count: db.prepare('SELECT COUNT(*) AS n FROM members').get().n };
+}
+
+export function listBoards({workspace, status} = {}) {
   const boards = [], unavailable = [];
+  if (!existsSync(root)) return { boards, unavailable };
+  const key = workspaceKey(workspace);
   for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !validId.test(entry.name)) continue;
+    if (!validId.test(entry.name)) continue;
     try {
-      const row = withBoard(entry.name, false, db => db.prepare('SELECT title,status,created FROM swarm').get());
-      if (typeof row?.created !== 'string') throw new Error('缺少历史记录时间');
+      const row = withBoard(entry.name, false, boardRecord);
+      if ((workspace && workspaceKey(row.workspace) !== key) || (status && status !== row.status)) continue;
       boards.push({ swarm_id: entry.name, ...row });
     } catch {
-      unavailable.push(entry.name);
+      if (existsSync(join(root, entry.name))) unavailable.push(entry.name);
     }
   }
   boards.sort((a, b) => b.created.localeCompare(a.created));
   return { boards, unavailable };
+}
+
+const sqliteNames = new Set(['board.sqlite', 'board.sqlite-wal', 'board.sqlite-shm', 'board.sqlite-journal']);
+
+function boardFiles(dir) {
+  ensureRealDirectory(dir);
+  const files = readdirSync(dir);
+  for (const name of files) {
+    if (!sqliteNames.has(name)) throw new Error('目录含非插件文件，拒绝删除');
+    checkSqliteFile(join(dir, name));
+  }
+  return files;
+}
+
+export function deleteBoard(id, force = false) {
+  const dir = dirname(databasePath(id));
+  const pending = join(root, '.deleting-' + id);
+  if (!existsSync(root)) throw new Error('找不到 swarm');
+  try {
+    return withLifecycleLock(() => {
+      const original = lstatSync(dir, { throwIfNoEntry: false });
+      const residual = lstatSync(pending, { throwIfNoEntry: false });
+      if (!original && !residual) throw new Error('找不到 swarm');
+      if (original && residual) throw new Error('原目录与待清理目录冲突');
+      if (original) {
+        boardFiles(dir);
+        const record = accessBoard(id, false, db => {
+          const record = boardRecord(db);
+          if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') throw new Error('数据库损坏，拒绝删除');
+          db.prepare('SELECT id,seq,path FROM screenshots LIMIT 0').all();
+          return record;
+        });
+        if (record.status === 'running' && force !== true)
+          throw Object.assign(new Error('Swarm 正在运行，请先封存或明确确认 force: true'), { status: 409 });
+        renameSync(dir, pending);
+      }
+      // Never recurse. A partial cleanup can contain any subset of these four files.
+      for (const file of boardFiles(pending)) unlinkSync(join(pending, file));
+      rmdirSync(pending);
+      return { swarm_id: id, deleted: true };
+    });
+  } catch (error) {
+    if (['EBUSY','EPERM','EACCES','ENOTEMPTY'].includes(error.code) || [5,6].includes(error.errcode & 255)) {
+      throw Object.assign(new Error('数据文件被占用或无法清理，请解除占用后按原 swarm_id 重试'), {status: 409});
+    }
+    throw error;
+  }
 }
 
 const messageColumns = 'SELECT seq,sender AS "from",text,channel,timestamp FROM messages';
@@ -125,6 +215,7 @@ function readBoard(db, a, completed) {
 
 function post(db, a) {
   const sender = member(db, a.from);
+  if (sender.state === 'killed') throw new Error('成员已终止，不能发帖');
   const { names, screenshots } = parseMessage(a.text);
   const seq = head(db) + 1;
   db.prepare('INSERT INTO messages VALUES(?,?,?,?,?)').run(seq, a.from, a.text, a.channel ?? 'main', new Date().toISOString());
@@ -141,6 +232,10 @@ export function operate(name, a) {
     const completed = db.prepare('SELECT status FROM swarm').get().status === 'completed';
     if (name === 'read_board') return readBoard(db, a, completed);
     if (name === 'swarm_status') return overview(db, a.swarm_id);
+    if (name === 'swarm_reopen') {
+      if (completed) db.exec("UPDATE swarm SET status='running'");
+      return { swarm_id: a.swarm_id, status: 'running', reopened: completed, reason: a.reason ?? null };
+    }
     if (completed) throw new Error('Swarm 已关闭，历史记录只读。');
     switch (name) {
       case 'swarm_register': {

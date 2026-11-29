@@ -1,6 +1,6 @@
 {
   "name": "codex-swarm",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "为原生 Codex 聊天提供本地共享消息板、门铃路由和实时验收看板。",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
@@ -8,8 +8,8 @@
     "displayName": "Codex Swarm",
     "shortDescription": "本地多聊天协作与验收看板",
     "category": "Productivity",
-    "composerIcon": "./assets/swarm.svg",
-    "logo": "./assets/swarm.svg",
+    "composerIcon": "./assets/swarm.png",
+    "logo": "./assets/swarm.png",
     "defaultPrompt": "使用 Codex Swarm 协作完成任务。"
   }
 }

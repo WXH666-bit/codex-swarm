@@ -1,14 +1,18 @@
 import { createInterface } from 'node:readline';
 import { tools, validate, coordinatorId } from './contracts.mjs';
-import { createBoard, operate, withBoard } from './store.mjs';
-import { ensureDashboard, dashboardUrl, savedDashboard } from './dashboard-process.mjs';
+import { createBoard, operate, withBoard, deleteBoard, listBoards } from './store.mjs';
+import { ensureDashboard, dashboardUrl } from './dashboard-process.mjs';
 import { panelHtml, panelResource, readPanelData } from './panel.mjs';
+
+import { workspaceKey } from './web/workspace.mjs';
 
 const catalog = new Map(tools.map(tool => [tool.name, tool]));
 async function callTool({ name, arguments: args = {}, _meta } = {}) {
   const tool = catalog.get(name);
   if (!tool) throw new Error('未知工具 ' + name);
   validate(tool.inputSchema, args);
+  if (name === 'swarm_list') return listBoards(args);
+  if (name === 'swarm_delete') return deleteBoard(args.swarm_id, args.force);
   if (name === 'swarm_init') {
     const id = coordinatorId(_meta, args.coordinator_thread_id);
     const info = await ensureDashboard();
@@ -16,13 +20,16 @@ async function callTool({ name, arguments: args = {}, _meta } = {}) {
     return { swarm_id, dashboard_url: dashboardUrl(info.port, swarm_id), status: 'running' };
   }
   if (name === 'swarm_open_board') {
-    if (args.swarm_id) withBoard(args.swarm_id, false, () => {});
+    if (args.swarm_id) withBoard(args.swarm_id, false, db => {
+      if (args.workspace && workspaceKey(args.workspace) !== workspaceKey(db.prepare('SELECT workspace FROM swarm').get().workspace))
+        throw new Error('Swarm 不属于指定目录');
+    });
     const info = await ensureDashboard();
-    return { dashboard_url: dashboardUrl(info.port, args.swarm_id) };
+    return { dashboard_url: dashboardUrl(info.port, args.swarm_id, args.workspace) };
   }
   const result = operate(name, args);
   if (name === 'swarm_status') {
-    const info = savedDashboard() ?? await ensureDashboard();
+    const info = await ensureDashboard();
     result.dashboard_url = dashboardUrl(info.port, args.swarm_id);
   }
   return result;
@@ -43,7 +50,7 @@ async function handle(line) {
     case 'initialize':
       result = {
         protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-        capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'codex-swarm', version: '0.3.0' },
+        capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'codex-swarm', version: '0.4.0' },
       };
       break;
     case 'ping': result = {}; break;
@@ -51,8 +58,8 @@ async function handle(line) {
     case 'resources/list': result = { resources: [panelResource] }; break;
     case 'resources/templates/list': result = { resourceTemplates: [] }; break;
     case 'resources/read':
-      if (params?.uri !== panelResource.uri) return errorReply(id, -32002, 'Resource not found');
-      result = { contents: [{ uri: panelResource.uri, mimeType: panelResource.mimeType, text: await panelHtml() }] };
+      if (![panelResource.uri, 'ui://codex-swarm/board-v1.html'].includes(params?.uri)) return errorReply(id, -32002, 'Resource not found');
+      result = { contents: [{ uri: params.uri, mimeType: panelResource.mimeType, text: await panelHtml() }] };
       break;
     case 'tools/call':
       try {

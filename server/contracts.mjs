@@ -37,7 +37,7 @@ export const tools = [
     ...swarm, reader: member, since: integer(0), seqs: array(integer(1)), limit: integer(1),
   }, ['swarm_id']),
   {
-    ...tool('swarm_open_board', '取得本地看板地址，复用或恢复后台服务。', swarm, []),
+    ...tool('swarm_open_board', '取得本地看板地址，复用或恢复后台服务。', { ...swarm, workspace: string }, []),
     title: 'Swarm 看板',
     _meta: {
       ui: { resourceUri: panelResource.uri },
@@ -45,9 +45,20 @@ export const tools = [
     },
   },
   tool('swarm_close', '记录验收总结并封存消息板。', { ...swarm, summary: string }),
+  tool('swarm_reopen', '恢复已封存的共享板。重复复开保留现有状态。', { ...swarm, reason: string }, ['swarm_id']),
+  tool('swarm_list', '按项目目录和状态列出历史。省略目录可查看全部。', {
+    workspace: string, status: choices('running','completed'),
+  }, []),
+  {
+    ...tool('swarm_delete', '永久清理本地共享板。先向用户核对标题、ID 和目录；运行中须明确确认强制删除。', {
+      ...swarm, force: { type: 'boolean' },
+    }, ['swarm_id']),
+    annotations: { readOnlyHint: false, destructiveHint: true },
+    _meta: { ui: { visibility: ['app','model'] } },
+  },
   {
     ...tool('swarm_board_data', '为看板读取历史、消息分页或已登记截图。', {
-      ...swarm, since: integer(0), image_id: integer(1),
+      ...swarm, workspace: string, since: integer(0), image_id: integer(1),
     }, []),
     annotations: { readOnlyHint: true },
     _meta: { ui: { visibility: ['app'] } },
@@ -73,6 +84,8 @@ export function validate(schema, value, path = 'arguments') {
   } else if (schema.type === 'array') {
     if (!Array.isArray(value)) fail();
     value.forEach((entry, i) => validate(schema.items, entry, path + '[' + i + ']'));
+  } else if (schema.type === 'boolean') {
+    if (typeof value !== 'boolean') fail();
   } else if (schema.type === 'integer') {
     if (!Number.isSafeInteger(value) || value < schema.minimum) fail();
   } else if (typeof value !== 'string' || !value.trim() ||

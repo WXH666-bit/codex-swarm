@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { open, realpath, readFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { startOrReuse } from './dashboard-process.mjs';
-import { listBoards, overview, messagesAfter, withBoard } from './store.mjs';
+import { listBoards, overview, messagesAfter, withBoard, deleteBoard } from './store.mjs';
 import { imageType } from './messages.mjs';
 
 const assets = new Map([
@@ -11,6 +11,8 @@ const assets = new Map([
   ['/board.js', ['board.js', 'text/javascript; charset=utf-8']],
   ['/board-view.mjs', ['board-view.mjs', 'text/javascript; charset=utf-8']],
   ['/relations.mjs', ['relations.mjs', 'text/javascript; charset=utf-8']],
+  ['/workspace.mjs', ['workspace.mjs', 'text/javascript; charset=utf-8']],
+  ['/swarm.png', ['../../assets/swarm.png', 'image/png']],
   ['/worker.png', ['worker.png', 'image/png']],
   ['/coordinator.png', ['coordinator.png', 'image/png']],
   ['/text.mjs', ['text.mjs', 'text/javascript; charset=utf-8']],
@@ -34,23 +36,33 @@ async function sendImage(res, swarmId, id) {
     await pipeline(file.createReadStream({ start: 0, autoClose: false }), res);
   } finally { await file.close(); }
 }
-const server = createServer(async (req, res) => {
+// Apply the same explicit 403 policy to absent and mismatched Host headers.
+const server = createServer({ requireHostHeader: false }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   try {
     if (req.headers.host !== '127.0.0.1:' + server.address().port) return json(res, 403, { error: '请求来源无效' });
-    if (req.method !== 'GET') return json(res, 405, { error: '只读接口' });
     const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'DELETE') {
+      if (req.headers.origin !== 'http://' + req.headers.host || req.headers['x-codex-swarm'] !== '1')
+        return json(res, 403, { error: '删除请求来源无效' });
+      const route = /^\/api\/swarms\/([0-9a-f-]+)$/.exec(url.pathname);
+      if (!route) return json(res, 404, { error: '找不到资源' });
+      if (url.search && url.search !== '?force=1') return json(res, 400, { error: '无效删除参数' });
+      try { return json(res, 200, deleteBoard(route[1], url.search === '?force=1')); }
+      catch (error) { return json(res, error.status ?? (error.message === '找不到 swarm' ? 404 : 400), {error:error.message}); }
+    }
+    if (req.method !== 'GET') return json(res, 405, { error: '不支持的请求方法' });
     const asset = assets.get(url.pathname);
     if (asset) {
       const body = await readFile(new URL('./web/' + asset[0], import.meta.url));
       res.writeHead(200, { 'Content-Type': asset[1] });
       return res.end(body);
     }
-    if (url.pathname === '/health') return json(res, 200, { service: 'codex-swarm', pid: process.pid });
+    if (url.pathname === '/health') return json(res, 200, { service: 'codex-swarm', pid: process.pid, ...(url.searchParams.has('version') && {version:'0.4.0'}) });
     if (url.pathname === '/api/swarms') {
-      const history = listBoards();
+      const history = listBoards({workspace: url.searchParams.get('workspace')});
       return json(res, 200, url.searchParams.get('include') === 'unavailable' ? history : history.boards);
     }
     const route = /^\/api\/swarms\/([0-9a-f-]+)(?:\/images\/([1-9]\d*))?$/.exec(url.pathname);
