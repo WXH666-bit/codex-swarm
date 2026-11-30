@@ -425,7 +425,7 @@ test('Codex Swarm 本地验收', async t => {
     await assert.rejects(c.call('swarm_board_data', { swarm_id, image_id: 999 }), /不可用/);
   });
 
-  await t.test('浏览器页面交互', { skip: !process.env.SWARM_TEST_PLAYWRIGHT }, async () => {
+  await t.test('浏览器页面交互', { skip: !process.env.SWARM_TEST_PLAYWRIGHT }, async browserTest => {
     const { chromium } = await import(pathToFileURL(process.env.SWARM_TEST_PLAYWRIGHT));
     const context = await chromium.launchPersistentContext(join(tmp, 'browser'), {
       executablePath: process.env.SWARM_TEST_BROWSER, headless: true,
@@ -542,6 +542,32 @@ test('Codex Swarm 本地验收', async t => {
       await tab.locator('#history').selectOption(other);
       await tab.getByRole('heading', { name: '历史验收' }).waitFor();
       await exerciseHistoryUI({page,tab,c,base,tmp,deletes,swarm_id});
+      await browserTest.test('任务组在全员完成后实时亮绿', async () => {
+        const {swarm_id:id} = await c.call('swarm_init', {title:'分组验收',workspace:tmp,coordinator_thread_id:'group-test'});
+        const call = (name,args) => c.call(name,{swarm_id:id,...args});
+        const plan = {goal:{title:'分组进度',line:'核对多人协作'},threads:[{id:'room',title:'起居与厨房',goal:'建模和复核',tasks:[]}]};
+        await call('swarm_set_plan',plan);
+        for (const [name,role] of [['living','worker'],['review','verifier']]) {
+          await call('swarm_register',{name,role,thread_id:'group-'+name,owns:name});
+        }
+        plan.threads[0].tasks=['living','review'];
+        await call('swarm_set_plan',plan);
+        assert.deepEqual((await call('swarm_status',{})).plan,plan);
+        await call('swarm_update_member',{name:'living',state:'done'});
+        await page.goto(base+'/?swarm='+id);
+        await page.getByRole('heading',{name:'分组验收'}).waitFor();
+        await page.locator('[data-page=relations]').click();
+        const map=page.locator('.map'), group=map.getByRole('button',{name:'起居与厨房',exact:true});
+        await group.locator('.node-status[data-state=working]').waitFor();
+        assert.equal(await group.locator('progress').getAttribute('aria-label'),'已完成 1 / 2');
+        assert.equal(await map.getByRole('button',{name:'其他成员'}).count(),0);
+        await call('swarm_update_member',{name:'review',state:'done'});
+        const dot=group.locator('.node-status[data-state=done]');
+        await dot.waitFor();
+        assert.equal(await group.locator('progress').getAttribute('aria-label'),'已完成 2 / 2');
+        const color=n=>getComputedStyle(n).backgroundColor;
+        assert.equal(await dot.evaluate(color),await page.locator('.graph-legend .dot.done').evaluate(color));
+      });
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

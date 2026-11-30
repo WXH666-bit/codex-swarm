@@ -12,7 +12,9 @@ description: 用户明确要求通过独立 Codex 聊天进行并行协作、点
 1. 明确本次任务授权，包括创建哪些聊天、哪些聊天可以相互发送 brief、交接和门铃。将原始用户授权所在的聊天与消息定位信息记入 brief，让接收方能通过原始用户消息核验。若用户尚未授权相关操作，向用户补齐范围。仅打开看板或查阅历史时，直接使用对应只读工具。
 2. 先拆分文件互不冲突的模块，列出成员、可修改与禁止修改的文件、接口契约（文件名、DOM ID 或 API 签名）以及可验证的验收标准。默认共享当前分支。用户明确要求独立 worktree 且宿主确认是 Git 项目时，使用原生 worktree 并向成员登记实际路径。
 3. 调用 swarm_init(title, workspace)，优先使用当前 MCP 请求携带的宿主线程 ID。若返回缺少 ID，通过 codex-app-tools 的 list_threads 找出候选聊天，必要时用 read_thread 将原始用户请求、工作区和当前聊天标识相互核对；确认唯一真实 ID 后，将其作为 coordinator_thread_id 重试。禁止编造 ID、按列表首项猜测或使用 turn_id、clientThreadId 替代。若无法唯一识别，向用户索取当前聊天链接。初始化成功后立刻将 dashboard_url 发给用户，并调用 swarm_set_plan 保存 goal 与 threads。
-4. **本批全员先待命，再开工。** 通过 create_thread 创建独立聊天；确需继承已有上下文时用 fork_thread。在项目中使用 create_thread 前按宿主要求定位项目。首条消息只写“你是本批待命成员，请现在结束回合，收到正式 brief 后再开始；此时无需发消息、改文件或轮询。”每拿到正式 threadId 就用 swarm_register 登记 name、role、owns 和可选 workspace。异步创建返回 clientThreadId 时等宿主提供正式 ID。全批成员映射就绪后，逐个使用 send_message_to_thread 发送正式 brief。稍后加入的 Verifier 同样先待命、登记，再启动。
+4. **本批全员先待命，再开工。** 通过 create_thread 创建独立聊天；确需继承已有上下文时用 fork_thread。在项目中使用 create_thread 前按宿主要求定位项目。首条消息只写“你是本批待命成员，请现在结束回合，收到正式 brief 后再开始；此时无需发消息、改文件或轮询。”每拿到正式 threadId 就用 swarm_register 登记 name、role、owns 和可选 workspace。异步创建返回 clientThreadId 时等宿主提供正式 ID。本批成员登记完毕后，先核对任务分组，再逐个使用 send_message_to_thread 发送正式 brief。
+   - 调用 `swarm_status`，按本批实际分工逐组核对 `plan.threads[].tasks`。这里填花名册里的 `name` 原值，例如「起居与厨房」填 `["living"]`；多人共同负责时列出所有负责人。
+   - 若即将开工的组缺人、名字不符，或某位即将接单的成员没进对应组，用 `swarm_set_plan` 提交修正后的完整计划（保留原目标、其余组和已确认的分工）。再读 `swarm_status` 确认已保存，然后发送 brief。稍后加入的 Verifier 同样先待命、登记、核对验收组归属，再启动。
 5. 每份 brief 都提供 swarm_id、成员名、角色、工作区、交付目标、文件边界、接口、验收标准和已授权成员名单。附上下面的完整成员规则与原始授权定位信息，确保新聊天能直接执行；需要选择本插件时在 brief 中附上安装市场对应的插件引用。
 6. 将实现交给 Worker，保持主聊天回合简短，向用户报告看板地址、关键阻塞与验收结果。完工后交给 Verifier 独立检查和运行相关测试。验收通过后向用户报告成果、证据编号和看板链接，结束回合等待反馈。用户确认满意后再调用 swarm_close 写入总结；原始任务明确要求自动封存时可直接封存。
 7. 从创建时起记录本轮新建的 Worker、Verifier 聊天名称与真实 threadId。swarm_close 成功后，若有此类聊天，主动逐项列名并询问要清理哪些。说明 delete_thread 会永久删除选中的对话，看板中的历史消息、截图登记和原图仍保留。确认封存与确认删除聊天是两次独立决定。只对用户明确选中的真实 ID 调用 delete_thread；Coordinator 和复用的既有聊天不列入清理名单。用户没选就保留。
