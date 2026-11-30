@@ -8,12 +8,14 @@ export function mountBoard(api, prose, tokens, createRelations) {
   }
   const empty = value => el('p',value,'quiet');
   const states = {working:'进行中', waiting:'等待中', done:'已完成', killed:'已终止'};
+  const roles = {coordinator:'Coordinator', worker:'Worker', verifier:'Verifier'};
+  const tagLabels = {done:'完成', blocked:'阻塞'};
   const responsibilities = m => [m.owns].flat().filter(Boolean).join(' · ');
   const messages = [], latestByName = new Map(), expanded = new Set();
-  const targetCache = new WeakMap();
+  const targetCache = new WeakMap(), kindCache = new WeakMap(), imageCache = new Map();
   let selected = api.initialSwarm, board, revision = 0, cursor = 0;
-  let workspace = api.initialWorkspace || '', deleteTarget;
-  let page = 'overview', dataSignature, historySignature, shotSignature, pendingJump = 0;
+  let workspace = api.initialWorkspace || '', deleteTarget, kind = '';
+  let page = 'overview', dataSignature, historySignature, pendingJump = 0;
 
   function avatar(name) {
     let hash = 0;
@@ -22,10 +24,46 @@ export function mountBoard(api, prose, tokens, createRelations) {
     image.setAttribute('aria-hidden','true');
     return image;
   }
+  function pill(state) {
+    const node = el('span',undefined,'pill ' + (state ?? ''));
+    node.append(el('i'),states[state] ?? (state || '待登记'));
+    return node;
+  }
+  function bar(value, css = '') {
+    const track = el('span',undefined,'bar'), fill = el('i',undefined,css);
+    fill.style.width = Math.max(0,Math.min(100,value)) + '%';
+    track.append(fill);
+    return track;
+  }
+  // A group is working while anyone works, done when everyone is done.
+  function groupState(list) {
+    if (!list.length) return 'waiting';
+    if (list.includes('working')) return 'working';
+    if (list.every(s => s === 'done')) return 'done';
+    if (list.every(s => s === 'killed')) return 'killed';
+    return 'waiting';
+  }
+  function ago(stamp) {
+    const minutes = Math.round((Date.now() - new Date(stamp)) / 60000);
+    if (minutes < 1) return '刚刚';
+    if (minutes < 60) return minutes + ' 分钟前';
+    if (minutes < 1440) return Math.round(minutes / 60) + ' 小时前';
+    return new Date(stamp).toLocaleDateString();
+  }
+  const clock = stamp => new Date(stamp).toLocaleString([], {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
   function mentions(m) {
     if (!targetCache.has(m)) targetCache.set(m,[...new Set(Array.from(tokens(prose(m.text)),match=>match[1]).filter(Boolean))]);
     return targetCache.get(m);
   }
+  function kinds(m) {
+    if (!kindCache.has(m)) {
+      const found = new Set();
+      for (const match of tokens(prose(m.text))) if (match[0].startsWith('[')) found.add(match[0].slice(1,-1));
+      kindCache.set(m,found);
+    }
+    return kindCache.get(m);
+  }
+  const shotsFor = seq => (board?.screenshots ?? []).filter(s => s.seq === seq);
   function ref(seq) {
     const link = el('a','#' + seq,'seq');
     link.href = '#m' + seq;
@@ -35,6 +73,27 @@ export function mountBoard(api, prose, tokens, createRelations) {
       reveal(Number(seq));
     };
     return link;
+  }
+  // Mentions, references and [done]/[blocked] markers, with code left as typed.
+  function rich(text, target) {
+    let start = 0;
+    for (const match of tokens(prose(text))) {
+      target.append(text.slice(start,match.index));
+      if (match[0].startsWith('#')) target.append(ref(match[0].slice(1)));
+      else if (match[0].startsWith('[')) {
+        const name = match[0].slice(1,-1), tag = el('span',tagLabels[name],'tag ' + name);
+        tag.title = match[0];
+        target.append(tag);
+      } else target.append(el('mark',match[0]));
+      start = match.index + match[0].length;
+    }
+    target.append(text.slice(start));
+    return target;
+  }
+  function firstLine(m) {
+    const visible = prose(m.text).split('\n');
+    const line = m.text.split('\n').find((line,i) => line.trim() && !/^\s*Screenshot:/.test(visible[i])) ?? '';
+    return line.replace(/\[(?:done|blocked)\]\s*/g,'').trim();
   }
   const relations = createRelations({$,el,avatar,ref,mentions,prose,tokens,getBoard:()=>board,getMessages:()=>messages});
   function show(name) {
@@ -54,8 +113,10 @@ export function mountBoard(api, prose, tokens, createRelations) {
     window.scrollTo(0,0);
   }
   for (const b of document.querySelectorAll('[data-page]')) b.onclick = () => go(b.dataset.page);
+  for (const b of document.querySelectorAll('[data-goto]')) b.onclick = () => go(b.dataset.goto);
   function memberFeed(name) {
     $('search').value = '';
+    setKind('');
     $('filter').value = name;
     drawFeed();
     go('feed');
@@ -68,88 +129,173 @@ export function mountBoard(api, prose, tokens, createRelations) {
       const button = el('button','@'+name);
       button.disabled = !member;
       button.onclick = () => memberFeed(name);
-      row.append(button,el('span',states[member?.state] ?? '待登记','state '+(member?.state ?? '')));
+      row.append(button,pill(member?.state));
       rows.append(row);
     }
     if (!tasks.length) rows.append(empty('暂无任务'));
     return rows;
   }
+  function latestOf(names) {
+    for (let i = messages.length - 1; i >= 0; i--) if (names.includes(messages[i].from)) return messages[i];
+  }
+  function kpi(label, value, note) {
+    const card = el('div',undefined,'card kpi');
+    card.append(el('span',label),el('strong',String(value)),el('small',note));
+    return card;
+  }
   function drawOverview() {
     const plan = board?.plan, members = board?.members ?? [], groups = plan?.threads ?? [];
-    const done = new Set(members.filter(m=>m.state==='done').map(m=>m.name));
+    const byName = new Map(members.map(m=>[m.name,m]));
+    const stateOf = name => byName.get(name)?.state;
     const tasks = groups.flatMap(g=>g.tasks);
-    const completed = names => names.filter(n=>done.has(n)).length;
+    const finished = tasks.filter(n=>stateOf(n)==='done').length;
     $('goal').textContent = plan?.goal.title ?? (board ? '尚未登记计划' : '等待创建 Swarm');
     $('goal-line').textContent = plan?.goal.line ?? '';
     $('summary').textContent = board?.summary && board.status === 'running' ? '上次验收总结 · ' + board.summary : board?.summary ?? '';
-    $('progress-label').replaceChildren(el('span',tasks.length && tasks.length===completed(tasks) ? '✓' : '◷','check'),el('strong',completed(tasks)+' / '+tasks.length),' 项任务已完成');
+
+    const head = el('span',undefined,'progress-head'), score = el('span');
+    score.append(el('strong',finished+' / '+tasks.length),'项任务已完成');
+    head.append(score,el('span',undefined,'toggle'));
+    const segments = el('span',undefined,'segments');
+    for (const name of tasks) segments.append(el('i',undefined,stateOf(name) ?? ''));
+    const counts = {};
+    for (const name of tasks) counts[stateOf(name) ?? 'none'] = (counts[stateOf(name) ?? 'none'] ?? 0) + 1;
+    const legend = el('span',undefined,'legend');
+    for (const state of ['done','working','waiting']) {
+      if (!counts[state]) continue;
+      const item = el('span'); item.append(el('i',undefined,state),states[state]+' '+counts[state]); legend.append(item);
+    }
+    $('progress-label').replaceChildren(head,segments,legend);
     $('tasks').replaceChildren(taskRows(tasks));
+
+    const tally = {};
+    for (const m of members) tally[m.state] = (tally[m.state] ?? 0) + 1;
+    const last = messages.at(-1), shots = board?.screenshots ?? [];
+    const waiting = members.filter(m=>m.state==='waiting');
+    $('kpis').replaceChildren(
+      kpi('成员',members.length,['done','working','waiting','killed'].filter(s=>tally[s]).map(s=>tally[s]+' '+states[s]).join(' · ') || '尚无成员'),
+      kpi('消息',board?.head ?? 0,last ? '最新 #'+last.seq+' · @'+last.from+' · '+ago(last.timestamp) : '尚无消息'),
+      kpi('等待中',waiting.length,waiting.length ? waiting.map(m=>'@'+m.name).join('、') : '没有成员在等待'),
+      kpi('验收截图',shots.length,shots.length ? '#'+shots.at(-1).seq+' '+shots.at(-1).caption : '尚无截图'),
+    );
+
+    $('group-count').textContent = groups.length ? groups.length + ' 组' : '';
     const open = new Set(Array.from($('groups').querySelectorAll('details[open]'),d=>d.dataset.group));
     $('groups').replaceChildren(...groups.map((g,i)=>{
-      const group = el('details',undefined,'card group'), summary = el('summary');
+      const group = el('details',undefined,'group'), summary = el('summary');
       group.dataset.group = String(i); group.open = open.has(String(i));
-      const count = completed(g.tasks), ratio = el('span',undefined,'ratio'), meter = el('progress');
-      meter.max = Math.max(1,g.tasks.length); meter.value = count;
-      ratio.append(meter,count+' / '+g.tasks.length);
-      summary.append(ratio,el('strong',g.title,'dot'+(count && count===g.tasks.length ? ' done' : '')),el('span',g.goal,'desc'));
+      const list = g.tasks.map(stateOf), done = list.filter(s=>s==='done').length, state = groupState(list);
+      const main = el('span',undefined,'group-main'), stack = el('span',undefined,'stack');
+      for (const name of g.tasks.slice(0,3)) stack.append(avatar(name));
+      const text = el('span',undefined,'group-text'), title = el('span',undefined,'group-title');
+      title.append(el('strong',g.title),el('span',g.tasks.map(n=>'@'+n).join(' ')));
+      text.append(title,el('span',g.goal,'desc'));
+      const latest = latestOf(g.tasks);
+      if (latest) text.append(el('span','#'+latest.seq+' '+firstLine(latest),'group-last'));
+      main.append(stack,text);
+      const meter = el('span',undefined,'group-meter');
+      meter.append(bar(list.length ? done/list.length*100 : 0,state),el('span',done+' / '+list.length+' 完成'));
+      summary.append(main,meter,pill(state));
       group.append(summary,taskRows(g.tasks)); return group;
     }));
     if (!groups.length) $('groups').append(empty('暂无分组'));
+
     const team = $('team'); team.replaceChildren();
     const leader = members.find(m=>m.role==='coordinator');
-    if (leader) {
-      const card = el('button',undefined,'card captain'), copy = el('span');
-      copy.append(el('strong','Coordinator'),el('span',latestByName.get(leader.name)?.text.split('\n')[0].slice(0,105) || '协作负责人','caption'));
-      card.append(avatar(leader.name),copy); card.onclick = () => memberFeed(leader.name); team.append(card);
-    }
-    const crew = el('div',undefined,'crew');
-    for (const m of members.filter(m=>m!==leader)) {
-      const button = el('button'); button.append(avatar(m.name),el('span','@'+m.name));
-      button.onclick = () => memberFeed(m.name); crew.append(button);
+    for (const m of [leader,...members.filter(m=>m!==leader)].filter(Boolean)) {
+      const row = el('button',undefined,'team-row'), text = el('span');
+      text.append(el('b','@'+m.name),el('small',m === leader ? 'Coordinator' : (roles[m.role] ?? m.role)+(responsibilities(m) ? ' · '+responsibilities(m) : '')));
+      row.append(avatar(m.name),text,pill(m.state));
+      row.onclick = () => memberFeed(m.name);
+      team.append(row);
     }
     if (!members.length) team.append(empty('暂无成员'));
-    team.append(crew);
+
+    $('recent').replaceChildren(...messages.slice(-4).reverse().map(m=>{
+      const row = el('button',undefined,'recent-row'), top = el('span',undefined,'recent-head');
+      const targets = mentions(m);
+      top.append(el('span','#'+m.seq,'mono'),el('b','@'+m.from));
+      if (targets.length) top.append(el('span','→ '+targets.map(n=>'@'+n).join(' ')));
+      top.append(el('time',ago(m.timestamp)));
+      const line = el('span',undefined,'recent-text');
+      for (const name of kinds(m)) line.append(el('span',tagLabels[name],'tag '+name));
+      line.append(firstLine(m));
+      row.append(top,line);
+      row.onclick = () => ref(m.seq).click();
+      return row;
+    }));
+    if (!messages.length) $('recent').append(empty('尚无消息'));
   }
   function drawPeople() {
     const query = $('people-search').value.trim().toLowerCase();
     const box = $('roster'); box.replaceChildren();
+    const head = board?.head ?? 0;
     const members = (board?.members ?? []).filter(m=>[m.name,m.role,responsibilities(m)].join(' ').toLowerCase().includes(query));
     for (const m of members) {
-      const item = el('div',undefined,'person'), content = el('div',undefined,'content'), head = el('div',undefined,'member-head');
-      head.append(el('strong','@'+m.name),el('span',responsibilities(m) || m.role,'role'),el('span',states[m.state] ?? m.state,'keys'));
+      const item = el('article',undefined,'card person'), top = el('div',undefined,'person-head'), name = el('div',undefined,'person-name');
+      name.append(el('strong','@'+m.name),el('span',roles[m.role] ?? m.role,'role-badge'));
+      top.append(avatar(m.name),name,pill(m.state));
+      item.append(top);
+      const owns = [m.owns].flat().filter(Boolean);
+      if (owns.length) {
+        const field = el('div',undefined,'field'), chips = el('div',undefined,'owns');
+        for (const path of owns) chips.append(el('span',path));
+        field.append(el('small','负责范围'),chips); item.append(field);
+      }
+      const field = el('div',undefined,'field'), line = el('div',undefined,'cursor-line'), read = el('span');
+      read.append('已读至 ',el('b','#'+m.last_read_seq),' / '+head);
+      line.append(read);
+      if (head > m.last_read_seq && !['done','killed'].includes(m.state)) line.append(el('span',(head-m.last_read_seq)+' 条未读','unread'));
+      field.append(line,bar(head ? m.last_read_seq/head*100 : 0)); item.append(field);
       const last = latestByName.get(m.name);
-      content.append(head);
       if (last) {
         const excerpt = el('button','#'+last.seq+' · '+last.text,'desc');
         excerpt.title = '查看最近发言 #'+last.seq;
         excerpt.onclick = () => ref(last.seq).click();
-        content.append(excerpt);
-      } else content.append(el('span','暂无发言','caption'));
-      item.append(avatar(m.name),content); box.append(item);
+        item.append(excerpt);
+      } else item.append(el('span','暂无发言','caption'));
+      box.append(item);
     }
     if (!members.length) box.append(empty('没有匹配的成员'));
   }
+  function imageFor(shot) {
+    const key = selected + ':' + shot.id;
+    if (!imageCache.has(key)) imageCache.set(key,api.imageUrl(selected,shot.id));
+    return imageCache.get(key);
+  }
+  function shotButton(s) {
+    const button = el('button',undefined,'shot'), img = el('img');
+    img.loading = 'lazy'; img.alt = s.caption;
+    button.disabled = true;
+    imageFor(s).then(url=>{img.src=url;button.disabled=false;}).catch(()=>{img.alt=s.caption+'（不可用）';});
+    button.append(img,el('span',s.caption));
+    button.onclick = () => {
+      $('large').src=img.src; $('large').alt=s.caption; $('caption').textContent='#'+s.seq+' · '+s.caption;
+      $('viewer').showModal();
+    };
+    return button;
+  }
   function article(m) {
-    const item = el('article',undefined,'message');
+    const item = el('article',undefined,'message' + (kinds(m).has('blocked') ? ' blocked' : ''));
     item.id = 'm'+m.seq;
     const content = el('div',undefined,'content'), meta = el('div',undefined,'meta');
     const targets = mentions(m);
     meta.append(el('strong','@'+m.from));
-    if (targets.length) meta.append(el('span','→ '+targets.map(n=>'@'+n).join('、'),'role'));
-    if (m.channel && m.channel !== 'main') meta.append(el('span','#'+m.channel,'role'));
-    const keys = el('span',undefined,'keys'), stamp = new Date(m.timestamp);
-    keys.append(ref(m.seq),' · ',el('time',stamp.toLocaleString([], {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})));
-    meta.append(keys);
-    const body = el('p',undefined,'body');
-    let start = 0;
-    for (const match of tokens(prose(m.text))) {
-      body.append(m.text.slice(start,match.index));
-      body.append(match[0].startsWith('#') ? ref(match[0].slice(1)) : el('mark',match[0]));
-      start = match.index + match[0].length;
+    if (targets.length) {
+      meta.append(el('span','→','route-arrow'));
+      for (const name of targets) meta.append(el('span','@'+name,'chip'));
     }
-    body.append(m.text.slice(start));
+    if (m.channel && m.channel !== 'main') meta.append(el('span','#'+m.channel,'chip'));
+    const keys = el('span',undefined,'keys'), stamp = el('time',clock(m.timestamp));
+    stamp.dateTime = m.timestamp;
+    keys.append(ref(m.seq),stamp);
+    meta.append(keys);
+    // Registered screenshots show as thumbnails, so their source lines are hidden.
+    const shots = shotsFor(m.seq), visible = prose(m.text).split('\n');
+    const text = shots.length ? m.text.split('\n').filter((_,i)=>!/^\s*Screenshot:/.test(visible[i])).join('\n').trimEnd() : m.text;
+    const body = rich(text,el('p',undefined,'body'));
     content.append(meta,body);
-    if (m.text.length > 280 || m.text.split('\n').length > 5) {
+    if (text.length > 280 || text.split('\n').length > 5) {
       const more = el('button',undefined,'more');
       const sync = () => {
         const open = expanded.has(m.seq);
@@ -160,53 +306,63 @@ export function mountBoard(api, prose, tokens, createRelations) {
       more.onclick = () => {if (expanded.has(m.seq)) expanded.delete(m.seq); else expanded.add(m.seq); sync();};
       sync(); content.append(more);
     }
+    if (shots.length) {
+      const gallery = el('div',undefined,'shots');
+      gallery.append(...shots.map(shotButton));
+      content.append(gallery);
+    }
     item.append(avatar(m.from),content);
     return item;
   }
+  const matchesKind = (m, name) => !name || (name === 'shot' ? shotsFor(m.seq).length > 0 : kinds(m).has(name));
+  function setKind(name) {
+    kind = name;
+    for (const b of document.querySelectorAll('[data-kind]')) b.setAttribute('aria-pressed',String(b.dataset.kind===name));
+  }
   function drawFeed() {
     const from = $('filter').value, query = $('search').value.trim().toLowerCase();
-    const items = messages.filter(m=>(!from || m.from===from) && (!query || (m.text+' @'+m.from+' #'+m.seq+' '+m.channel).toLowerCase().includes(query)));
+    for (const counter of document.querySelectorAll('[data-kind-count]')) {
+      const name = counter.dataset.kindCount;
+      counter.textContent = String(messages.filter(m=>matchesKind(m,name)).length);
+    }
+    const items = messages.filter(m=>(!from || m.from===from) && matchesKind(m,kind) &&
+      (!query || (m.text+' @'+m.from+' #'+m.seq+' '+m.channel).toLowerCase().includes(query)));
     $('messages').replaceChildren(...items.map(article));
     if (!items.length) $('messages').append(empty('没有匹配的消息'));
     $('latest').disabled = items.length===0;
+    drawSpeakers();
+  }
+  function drawSpeakers() {
+    const tally = new Map();
+    for (const m of messages) tally.set(m.from,(tally.get(m.from) ?? 0)+1);
+    const rows = [...tally].sort((a,b)=>b[1]-a[1]), top = rows[0]?.[1] ?? 1;
+    $('speakers').replaceChildren(...rows.map(([name,count])=>{
+      const row = el('div',undefined,'speaker');
+      row.append(el('span','@'+name),bar(count/top*100),el('b',String(count)));
+      return row;
+    }));
+    if (!rows.length) $('speakers').append(empty('尚无消息'));
   }
   function reveal(seq) {
     if (seq>cursor) { pendingJump=seq; return; }
     show('feed');
     if (!$('m'+seq)) {
-      $('filter').value=''; $('search').value=''; drawFeed();
+      $('filter').value=''; $('search').value=''; setKind(''); drawFeed();
     }
     $('messages').querySelector('.focused')?.classList.remove('focused');
     const target = $('m'+seq);
     target?.classList.add('focused'); target?.scrollIntoView({block:'center'});
   }
-  function drawShots() {
-    const shots = board?.screenshots ?? [], signature = JSON.stringify(shots);
-    if (signature === shotSignature) return;
-    shotSignature = signature;
-    $('shots').replaceChildren(...shots.map(s=>{
-      const button = el('button',undefined,'shot'), img = el('img');
-      img.loading = 'lazy'; img.alt = s.caption;
-      button.disabled = true;
-      api.imageUrl(selected,s.id).then(url=>{img.src=url;button.disabled=false;}).catch(()=>{img.alt=s.caption+'（不可用）';});
-      button.append(img,el('span','#'+s.seq+' · '+s.caption));
-      button.onclick = () => {
-        $('large').src=img.src; $('large').alt=s.caption; $('caption').textContent=s.caption;
-        $('viewer').showModal();
-      };
-      return button;
-    }));
-    if (!shots.length) $('shots').append(empty('尚无验收截图'));
-  }
   function draw() {
     $('delete-board').disabled = !board;
     $('title').textContent = board?.title ?? 'Codex Swarm';
+    $('board-path').textContent = board?.workspace ?? '';
     $('total').textContent = board?.head ?? 0;
     $('member-count').textContent = board?.members.length ?? 0;
     const selectedName = $('filter').value;
     $('filter').replaceChildren(new Option('全部成员',''),...(board?.members ?? []).map(m=>new Option('@'+m.name,m.name)));
     $('filter').value = selectedName;
-    drawOverview(); drawPeople(); drawFeed(); drawShots();
+    drawOverview(); drawPeople(); drawFeed();
     if (page==='relations') relations.draw();
   }
   function status(label,live=false) {
@@ -215,9 +371,9 @@ export function mountBoard(api, prose, tokens, createRelations) {
   function reset() {
     if ($('viewer').open) $('viewer').close();
     $('large').removeAttribute('src'); $('caption').textContent='';
-    board=undefined; cursor=0; dataSignature=undefined; shotSignature=undefined;
-    pendingJump=0; messages.length=0; latestByName.clear(); expanded.clear(); relations.reset();
-    $('filter').value=''; $('search').value=''; $('people-search').value='';
+    board=undefined; cursor=0; dataSignature=undefined;
+    pendingJump=0; messages.length=0; latestByName.clear(); expanded.clear(); imageCache.clear(); relations.reset();
+    $('filter').value=''; $('search').value=''; $('people-search').value=''; setKind('');
     $('progress').open=false; $('groups').replaceChildren();
     draw();
   }
@@ -322,6 +478,7 @@ export function mountBoard(api, prose, tokens, createRelations) {
   };
   $('history').onchange=()=>selectBoard($('history').value);
   $('filter').onchange=drawFeed; $('search').oninput=drawFeed; $('people-search').oninput=drawPeople;
+  for (const b of document.querySelectorAll('[data-kind]')) b.onclick=()=>{setKind(b.dataset.kind);drawFeed();};
   $('latest').onclick=()=>$('messages').querySelector('article:last-of-type')?.scrollIntoView({block:'center'});
   window.addEventListener('hashchange',jump);
   jump();
