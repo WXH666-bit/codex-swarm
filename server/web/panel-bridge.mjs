@@ -2,6 +2,11 @@
 export async function startPanel() {
   let nextId = 0, origin = '*', selected, workspace, selectBoard;
   const pending = new Map();
+  // Follow the host's light or dark theme when it reports one; otherwise the system setting applies.
+  function applyTheme(context) {
+    const theme = context?.theme;
+    if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+  }
   function send(message) {
     window.parent.postMessage({ jsonrpc: '2.0', ...message }, origin);
   }
@@ -31,6 +36,8 @@ export async function startPanel() {
       selected = msg.params?.arguments?.swarm_id;
       workspace = msg.params?.arguments?.workspace;
       selectBoard?.(selected, workspace ?? '');
+    } else if (msg.method === 'ui/notifications/host-context-changed') {
+      applyTheme(msg.params);
     } else if (msg.method === 'ui/resource-teardown' && msg.id !== undefined) {
       send({ id: msg.id, result: {} });
     } else if (msg.method === 'ping' && msg.id !== undefined) {
@@ -44,9 +51,10 @@ export async function startPanel() {
   }
   const read = args => call('swarm_board_data', args);
   try {
-    await request('ui/initialize', {
+    const init = await request('ui/initialize', {
       appInfo: { name: 'codex-swarm', version: '0.4.1' }, appCapabilities: {}, protocolVersion: '2026-01-26',
     });
+    applyTheme(init?.hostContext);
     send({ method: 'ui/notifications/initialized', params: {} });
     selectBoard = mountBoard({
       initialSwarm: selected,

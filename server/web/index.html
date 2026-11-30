@@ -3,59 +3,132 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="only light">
+  <meta name="color-scheme" content="light dark">
   <link rel="icon" href="/swarm.png" type="image/png">
   <title>Codex Swarm</title>
   <link rel="stylesheet" href="/board.css">
   <script src="/board.js" type="module"></script>
 </head>
 <body>
-  <header><div class="shell">
-    <div class="mast"><div class="board-brand"><img src="/swarm.png" width="32" height="32" alt=""><h1 id="title">Codex Swarm</h1></div><span id="status">连接中</span></div>
-    <div class="navigation"><nav aria-label="看板页面">
+  <header class="topbar"><div class="shell">
+    <div class="mast">
+      <div class="board-brand">
+        <img src="/swarm.png" width="36" height="36" alt="">
+        <div class="brand-text">
+          <div class="title-row"><h1 id="title">Codex Swarm</h1><span id="status">连接中</span></div>
+          <span id="board-path" class="mono"></span>
+        </div>
+      </div>
+      <div class="history-controls">
+        <select id="workspace" aria-label="筛选目录"><option value="">全部目录</option></select>
+        <select id="history" aria-label="切换 Swarm" hidden></select>
+        <button id="delete-board" class="icon-button danger" aria-label="删除当前记录" title="删除当前记录" disabled><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
+      </div>
+    </div>
+    <nav aria-label="看板页面">
       <button data-page="overview" aria-current="page">概览</button>
-      <button data-page="feed">看板 <span id="total">0</span></button>
-      <button data-page="people">成员 <span id="member-count">0</span></button>
+      <button data-page="feed">消息 <span id="total" class="count">0</span></button>
+      <button data-page="people">成员 <span id="member-count" class="count">0</span></button>
       <button data-page="relations">关系图</button>
-    </nav><div class="history-controls">
-      <select id="workspace" aria-label="筛选目录"><option value="">全部目录</option></select>
-      <select id="history" aria-label="切换 Swarm" hidden></select>
-      <button id="delete-board" disabled>删除当前记录</button>
-    </div></div>
+    </nav>
   </div></header>
+
   <main class="shell"><div id="notice" role="status"></div>
-    <section id="overview"><div class="card goal"><small>目标</small><h2 id="goal">等待协作计划</h2><p id="goal-line"></p></div>
-      <details id="progress" class="card"><summary id="progress-label">任务进度</summary><div id="tasks"></div></details>
-      <h2 class="section-title">任务分组</h2><div id="groups"></div>
-      <h2 class="section-title">团队</h2><div id="team"></div><p id="summary"></p>
+    <section id="overview">
+      <div class="card hero">
+        <div class="hero-goal"><small>目标</small><h2 id="goal">等待协作计划</h2><p id="goal-line"></p></div>
+        <details id="progress" class="hero-progress"><summary id="progress-label">任务进度</summary><div id="tasks"></div></details>
+      </div>
+      <div id="kpis" class="kpis" aria-label="关键数字"></div>
+      <div class="split">
+        <section class="card list-card split-main" aria-labelledby="groups-title">
+          <div class="card-head"><h3 id="groups-title">任务分组</h3><span id="group-count" class="muted"></span></div>
+          <div id="groups"></div>
+        </section>
+        <div class="split-side">
+          <section class="card list-card" aria-labelledby="team-title">
+            <div class="card-head"><h3 id="team-title">团队</h3><button class="link" data-goto="people">全部成员</button></div>
+            <div id="team"></div>
+          </section>
+          <section class="card list-card" aria-labelledby="recent-title">
+            <div class="card-head"><h3 id="recent-title">最近动态</h3><button class="link" data-goto="feed">查看全部</button></div>
+            <div id="recent"></div>
+          </section>
+        </div>
+      </div>
+      <p id="summary"></p>
     </section>
+
     <section id="feed" hidden>
-      <div class="toolbar"><input type="search" id="search" aria-label="搜索消息" placeholder="搜索消息"><select id="filter" aria-label="按发言成员筛选"><option value="">全部成员</option></select></div>
-      <div id="messages"></div><div class="feed-end"><button id="latest">↓ 最新消息</button></div>
-      <h2 class="section-title">验收截图</h2><div id="shots"></div>
+      <div class="split">
+        <div class="split-main">
+          <div class="toolbar">
+            <input type="search" id="search" aria-label="搜索消息" placeholder="搜索消息、@成员 或 #编号">
+            <div class="segmented" role="group" aria-label="按类型筛选">
+              <button data-kind="" aria-pressed="true">全部 <span class="count" data-kind-count=""></span></button>
+              <button data-kind="blocked" aria-pressed="false">阻塞 <span class="count" data-kind-count="blocked"></span></button>
+              <button data-kind="done" aria-pressed="false">完成 <span class="count" data-kind-count="done"></span></button>
+              <button data-kind="shot" aria-pressed="false">截图 <span class="count" data-kind-count="shot"></span></button>
+            </div>
+            <select id="filter" aria-label="按发言成员筛选"><option value="">全部成员</option></select>
+          </div>
+          <div id="messages" class="card"></div>
+          <div class="feed-end"><button id="latest" class="primary">↓ 最新消息</button></div>
+        </div>
+        <aside class="split-side">
+          <section class="card list-card" aria-labelledby="speakers-title">
+            <div class="card-head"><h3 id="speakers-title">发言分布</h3></div>
+            <div id="speakers"></div>
+          </section>
+        </aside>
+      </div>
     </section>
-    <section id="people" hidden><input type="search" id="people-search" aria-label="搜索成员" placeholder="搜索成员或职责"><div id="roster"></div></section>
+
+    <section id="people" hidden>
+      <div class="toolbar"><input type="search" id="people-search" aria-label="搜索成员" placeholder="搜索成员或负责的文件"></div>
+      <div id="roster"></div>
+    </section>
+
     <section id="relations" hidden>
-      <div class="replay-console">
+      <div class="card replay-console">
         <div class="playback">
           <div class="transport">
-            <button id="previous" aria-label="上一条" title="上一条"><svg class="" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 5v10m8-10-6 5 6 5"/></svg></button>
+            <button id="previous" aria-label="上一条" title="上一条"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 5v10m8-10-6 5 6 5"/></svg></button>
             <button id="play" aria-label="播放" title="播放"><svg class="play-icon" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3.5 10 6.5-10 6.5z"/></svg><svg class="pause-icon" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v12m6-12v12"/></svg></button>
-            <button id="next" aria-label="下一条" title="下一条"><svg class="" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5v10M6 5l6 5-6 5"/></svg></button>
+            <button id="next" aria-label="下一条" title="下一条"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5v10M6 5l6 5-6 5"/></svg></button>
           </div>
-          <input id="timeline" aria-label="消息回放位置" type="range" min="1" max="1" value="1">
+          <div class="scrubber">
+            <div id="ticks" class="ticks" aria-hidden="true"></div>
+            <input id="timeline" aria-label="消息回放位置" type="range" min="1" max="1" value="1">
+          </div>
           <button id="live">实时</button>
         </div>
-        <div class="graph-bar"><span id="moment"></span><div class="switch" aria-label="关系图模式"><button data-mode="groups" aria-pressed="true">任务分组</button><button data-mode="members" aria-pressed="false">成员提及</button></div></div>
+        <div class="graph-bar"><span id="moment"></span><div class="switch" role="group" aria-label="关系图模式"><button data-mode="groups" aria-pressed="true">任务分组</button><button data-mode="members" aria-pressed="false">成员提及</button></div></div>
       </div>
-      <div id="graph">
-        <div class="map-viewport"><svg class="map" role="group" aria-label="协作关系图"></svg></div>
-        <div class="graph-legend" aria-label="图例"><span><i class="signal-key"></i>当前消息</span><span><i class="trail-key"></i>历史轨迹</span><span class="live-key"><i class="working"></i>进行中</span><span class="live-key"><i class="done"></i>已完成</span></div>
+      <div class="split">
+        <div id="graph" class="card split-main">
+          <div class="map-viewport"><svg class="map" role="group" aria-label="协作关系图"></svg></div>
+          <div class="graph-legend" aria-label="图例">
+            <span><i class="signal-key"></i>当前消息</span>
+            <span><i class="trail-key"></i>线越粗消息越多</span>
+            <span><i class="broadcast-key"></i>@all 广播</span>
+            <span class="live-key"><i class="dot working"></i>进行中</span>
+            <span class="live-key"><i class="dot waiting"></i>等待中</span>
+            <span class="live-key"><i class="dot done"></i>已完成</span>
+          </div>
+        </div>
+        <aside class="split-side">
+          <article id="graph-event" class="card" aria-label="当前时刻消息"></article>
+          <div id="graph-detail" class="card" hidden></div>
+          <section class="card list-card" aria-labelledby="pairs-title">
+            <div class="card-head"><h3 id="pairs-title">协作往来</h3></div>
+            <div id="pairs"></div>
+          </section>
+        </aside>
       </div>
-      <article id="graph-event" aria-label="当前时刻消息"></article>
-      <div id="graph-detail" class="card" hidden></div>
     </section>
   </main>
+
   <dialog id="delete-dialog" aria-labelledby="delete-title">
     <h2 id="delete-title">删除当前记录？</h2>
     <dl><dt>标题</dt><dd id="delete-name"></dd><dt>ID</dt><dd id="delete-id"></dd>

@@ -46,20 +46,30 @@ function topology(board, mode, mentions) {
     }
   }
 
+  // @all reaches every registered member, drawn as a broadcast rather than a node.
+  const everyone = board.members.map(m => m.name);
   function extend(messages) {
     for (let i = frames.length; i < messages.length; i++) {
       const m = messages[i], targets = mentions(m);
       for (const name of [m.from,...targets]) {
-        if (!owners.has(name)) add('@'+name,[name],name==='all' ? '全员提及' : '未登记的提及','mention',i);
+        if (name !== 'all' && !owners.has(name)) add('@'+name,[name],'未登记的提及','mention',i);
       }
       const senders = new Set(owners.get(m.from));
-      const receivers = new Set(targets.flatMap(name => owners.get(name)));
+      const direct = new Set(targets.filter(name => name !== 'all').flatMap(name => owners.get(name)));
+      const receivers = new Set(direct);
+      if (targets.includes('all')) {
+        for (const name of everyone) {
+          if (name === m.from) continue;
+          for (const node of owners.get(name) ?? []) if (!senders.has(node)) receivers.add(node);
+        }
+      }
       const routes = new Set();
       for (const from of senders) {
         for (const to of receivers) {
           const key = from.id+'>'+to.id;
-          if (!pairs.has(key)) pairs.set(key,{from,to,positions:[]});
+          if (!pairs.has(key)) pairs.set(key,{from,to,positions:[],direct:[]});
           pairs.get(key).positions.push(i);
+          if (direct.has(to)) pairs.get(key).direct.push(i);
           routes.add(key);
         }
       }
@@ -72,13 +82,14 @@ function topology(board, mode, mentions) {
   return {nodes,pairs,frames,extend};
 }
 
+// Narrow panels use a tighter ring so the whole map can scale to the panel width.
 function layout(nodes, narrow) {
-  const points = [{x:0,y:0}];
+  const points = [{x:0,y:0}], rx = narrow ? 150 : 207, ry = narrow ? 128 : 133;
   for (let ring=1; points.length<nodes.length; ring++) {
     const count = Math.min(6*ring,nodes.length-points.length);
     for (let i=0;i<count;i++) {
       const angle = 2*Math.PI*i/count - (narrow || count!==2 ? Math.PI/2 : 0);
-      points.push({x:Math.round(Math.cos(angle)*ring*207), y:Math.round(Math.sin(angle)*ring*133)});
+      points.push({x:Math.round(Math.cos(angle)*ring*rx), y:Math.round(Math.sin(angle)*ring*ry)});
     }
   }
   return points;
@@ -186,7 +197,8 @@ export function mountRelations({ $, el, avatar, ref, mentions, prose, tokens, ge
   }
 
   function makeNode(n) {
-    const root=svgElement('g',{class:'node',role:'button',tabindex:0,'aria-label':n.label,'aria-pressed':false});
+    const captain=n.id===0 ? ' captain' : '';
+    const root=svgElement('g',{class:'node kind-'+n.kind+captain,role:'button',tabindex:0,'aria-label':n.label,'aria-pressed':false});
     const lift=svgElement('g',{class:'node-lift'});
     lift.append(svgElement('path',{d:hexOutline,class:'bell-ring',transform:'scale(1.075)'}),
       svgElement('path',{d:hexOutline,class:'node-shell'}));
@@ -247,19 +259,43 @@ export function mountRelations({ $, el, avatar, ref, mentions, prose, tokens, ge
     }
   }
 
+  // Summarise both directions of each pair up to the playhead for the side list.
+  function drawPairs(totals,index) {
+    const box=$('pairs'), messages=getMessages();
+    const rows=[...totals.values()].sort((a,b)=>b.count-a.count).slice(0,6);
+    const top=rows[0]?.count ?? 1;
+    box.replaceChildren(...rows.map(row=>{
+      const a=model.nodes[row.a], b=model.nodes[row.b];
+      const label=row.a===row.b ? a.label+' ↺' : row.dirs.size>1 ? a.label+' ⇄ '+b.label
+        : row.dirs.has(row.a+'>'+row.b) ? a.label+' → '+b.label : b.label+' → '+a.label;
+      const seqs=[...new Set(row.positions)].sort((x,y)=>x-y).slice(-4).map(i=>'#'+messages[i].seq).join(' ');
+      const item=el('div',undefined,'pair'), text=el('span'), track=el('span',undefined,'bar'), fill=el('i');
+      fill.style.width=row.count/top*100+'%'; track.append(fill);
+      text.append(el('b',label),el('small',seqs));
+      item.append(text,track,el('b',String(row.count)));
+      return item;
+    }));
+    if (!rows.length) box.append(el('p',index<0 ? '暂无消息' : '暂无成员往来','quiet'));
+  }
+
   function drawEdges(index,frame,event,points) {
     const history=document.createDocumentFragment(), current=document.createDocumentFragment();
     const labels=document.createDocumentFragment();
-    const cachedCount=routes.size;
+    const cachedCount=routes.size, totals=new Map();
     for (const [key,pair] of model.pairs) {
       const count=through(pair.positions,index);
       if (!count) continue;
       const from=pair.from.id,to=pair.to.id;
+      const pairKey=Math.min(from,to)+'-'+Math.max(from,to);
+      if (!totals.has(pairKey)) totals.set(pairKey,{a:Math.min(from,to),b:Math.max(from,to),count:0,dirs:new Set(),positions:[]});
+      const total=totals.get(pairKey);
+      total.count+=count; total.dirs.add(from+'>'+to); total.positions.push(...pair.positions.slice(0,count));
       if (!routes.has(key)) routes.set(key,routeGeometry(points[from],points[to],points));
       const curve=routes.get(key);
       const ends={'data-from':from,'data-to':to};
-      const trail=svgElement('path',{...ends,class:'edge-history',d:curve.d,'data-count':count,
-        'stroke-opacity':Math.min(.68,.24+.10*Math.log2(count)), 'stroke-width':Math.min(3.5,1.4+.4*Math.log2(count))});
+      const broadcast=!through(pair.direct,index);
+      const trail=svgElement('path',{...ends,class:'edge-history'+(broadcast ? ' broadcast' : ''),d:curve.d,'data-count':count,
+        'stroke-opacity':Math.min(.9,.45+.12*Math.log2(count)), 'stroke-width':broadcast ? 1.4 : Math.min(6,1.8+1.1*Math.log2(count))});
       history.append(trail);
       if (!frame.routes.has(key)) continue;
       const signal=svgElement('g',{...ends,class:'signal'});
@@ -272,6 +308,7 @@ export function mountRelations({ $, el, avatar, ref, mentions, prose, tokens, ge
       signal.append(path,flow); current.append(signal); labels.append(badge);
     }
     trails.replaceChildren(history); signals.replaceChildren(current); badges.replaceChildren(labels);
+    drawPairs(totals,index);
     // A wider detour can extend outside the original node-based viewBox.
     // Grow it only when discovering a route, so stepping back does not zoom in.
     if (routes.size!==cachedCount) {
@@ -285,10 +322,36 @@ export function mountRelations({ $, el, avatar, ref, mentions, prose, tokens, ge
     accentNeighbors();
   }
 
+  // Wide boards keep a readable fixed scale; narrow panels fit the whole map to their width.
   function sizeMap(left,top,width,height) {
     map.setAttribute('viewBox',[left,top,width,height].join(' '));
-    map.style.minWidth=Math.round(width*.73)+'px';
-    map.style.width=Math.round(width*1.06)+'px';
+    const narrow=$('graph').classList.contains('narrow');
+    map.style.minWidth=narrow ? '' : Math.round(width*.73)+'px';
+    map.style.width=narrow ? '' : Math.round(width*1.06)+'px';
+  }
+
+  const tickKinds=new WeakMap();
+  function tickKind(m) {
+    if (!tickKinds.has(m)) {
+      let found='';
+      for (const match of tokens(prose(m.text))) {
+        if (match[0]==='[blocked]') { found='blocked'; break; }
+        if (match[0]==='[done]') found='done';
+      }
+      tickKinds.set(m,found);
+    }
+    return tickKinds.get(m);
+  }
+  function drawTicks(messages,index) {
+    const strip=$('ticks');
+    if (strip.childElementCount!==messages.length) {
+      strip.replaceChildren(...messages.map(m=>el('i',undefined,tickKind(m))));
+      strip.classList.toggle('dense',messages.length>60);
+    }
+    Array.from(strip.children).forEach((tick,i)=>{
+      tick.classList.toggle('now',i===index);
+      tick.classList.toggle('future',i>index);
+    });
   }
 
   function drawEvent(m) {
@@ -360,6 +423,7 @@ export function mountRelations({ $, el, avatar, ref, mentions, prose, tokens, ge
     $('graph').classList.toggle('historical',position!==null);
     $('moment').textContent=event ? (position===null?'最新':'回放')+' · #'+event.seq+' / '+messages.length : '尚无消息';
     drawEvent(event);
+    drawTicks(messages,index);
     if (!board) { reset(); return; }
     const key=JSON.stringify([mode,board.swarm_id,board.members.map(m=>[m.name,m.role]),board.plan?.threads]);
     if (key!==signature) {
@@ -369,14 +433,16 @@ export function mountRelations({ $, el, avatar, ref, mentions, prose, tokens, ge
     model.extend(messages);
     const visible=model.nodes.filter(n=>n.first<=index);
     const narrow=viewport.clientWidth<520;
+    $('graph').classList.toggle('narrow',narrow);
     const points=layout(visible,narrow);
     const geometry=visible.length+':'+narrow;
     if (geometry!==geometryKey) {
       geometryKey=geometry;
       routes.clear();
       const xs=points.map(p=>p.x),ys=points.map(p=>p.y);
-      const left=Math.min(...xs)-100,top=Math.min(...ys)-85;
-      const width=Math.max(...xs)+132-left,height=Math.max(...ys)+76-top;
+      const [padLeft,padTop,padRight,padBottom]=narrow ? [84,70,84,70] : [100,85,132,76];
+      const left=Math.min(...xs)-padLeft,top=Math.min(...ys)-padTop;
+      const width=Math.max(...xs)+padRight-left,height=Math.max(...ys)+padBottom-top;
       sizeMap(left,top,width,height);
     }
     const frame=model.frames[index];
@@ -387,6 +453,7 @@ export function mountRelations({ $, el, avatar, ref, mentions, prose, tokens, ge
     stop(); selected=pointer=focus=position=null; model=signature=geometryKey=undefined;
     rendered.clear(); routes.clear(); cards.replaceChildren(); trails.replaceChildren(); signals.replaceChildren(); badges.replaceChildren();
     $('graph-detail').replaceChildren(); $('graph-detail').hidden=true;
+    $('ticks').replaceChildren(); $('pairs').replaceChildren(el('p','暂无消息','quiet'));
     drawEvent(null);
   }
   function seek(index) {

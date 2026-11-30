@@ -396,7 +396,7 @@ test('Codex Swarm 本地验收', async t => {
       assert.equal(await page.locator('.board-brand img').evaluate(img => img.naturalWidth), 256);
       await page.locator('#notice').filter({ hasText: damagedBoard }).waitFor();
       await page.emulateMedia({ colorScheme: 'dark' });
-      assert.equal(await page.locator('body').evaluate(n => getComputedStyle(n).backgroundColor), 'rgb(255, 255, 255)');
+      assert.equal(await page.locator('body').evaluate(n => getComputedStyle(n).backgroundColor), 'rgb(22, 24, 28)');
       await page.locator('#progress-label').click();
       assert.match(await page.locator('#tasks').innerText(), /author/);
       await page.locator('#groups summary').click();
@@ -472,7 +472,7 @@ test('Codex Swarm 本地验收', async t => {
       await page.emulateMedia({reducedMotion:'reduce'});
       await exercisePlayback(tab);
       assert.equal(await tab.locator('.edge-flow').first().evaluate(n => getComputedStyle(n).animationName), 'none');
-      assert.equal(await tab.locator('body').evaluate(n => getComputedStyle(n).backgroundColor), 'rgb(255, 255, 255)');
+      assert.equal(await tab.locator('body').evaluate(n => getComputedStyle(n).backgroundColor), 'rgb(22, 24, 28)');
       assert.ok(await tab.locator('html').evaluate(n => n.scrollWidth <= innerWidth));
       await tab.locator('#graph-event .seq').click();
       assert.equal(await tab.locator('#m2.focused').isVisible(), true);
