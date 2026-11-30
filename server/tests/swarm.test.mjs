@@ -48,6 +48,8 @@ async function exercisePlayback(view) {
   assert.ok(await event.locator('time').getAttribute('datetime'));
   assert.equal(await nodes.locator('.sender').getAttribute('aria-label'), '@author');
   assert.match(await verifier.getAttribute('class'), /target/);
+  assert.deepEqual(await nodes.locator('.target').evaluateAll(items => items.map(n=>n.getAttribute('aria-label')).sort()),
+    ['@verifier','Coordinator']);
   assert.equal(await nodes.locator('.seq-badge text').first().textContent(), '#2');
   const badges=nodes.locator('.badge-layer');
   assert.equal(await badges.evaluate(layer => layer.previousElementSibling.contains(
@@ -93,6 +95,28 @@ async function exercisePlayback(view) {
   await slider.press('Home');
   await slider.press('ArrowRight');
   assert.equal(await author.locator('.node-status').isVisible(), false);
+}
+
+async function exerciseShotFilter(view) {
+  const count=name=>view.locator('[data-kind-count="'+name+'"]').textContent();
+  await view.locator('#filter').selectOption('verifier');
+  assert.equal(await count(''), '1');
+  assert.equal(await count('done'), '1');
+  assert.equal(await count('shot'), '0');
+  await view.locator('[data-kind=shot]').click();
+  assert.equal(await view.locator('#messages article').count(), 0);
+  await view.locator('#search').fill('首页');
+  assert.equal(await count(''), '0');
+  await view.locator('#filter').selectOption('');
+  assert.equal(await count('shot'), '1');
+  assert.equal(await count(''), '1');
+  assert.equal(await count('done'), '0');
+  assert.equal(await view.locator('#messages article').count(), 1);
+  await view.locator('#search').fill('');
+  assert.ok(Number(await count('')) > 1);
+  await view.locator('.shot').first().click();
+  await view.locator('dialog[open] img').evaluate(img=>img.decode());
+  await view.getByRole('button', {name:'关闭'}).click();
 }
 
 async function stopDashboard(data) {
@@ -272,6 +296,24 @@ test('Codex Swarm 本地验收', async t => {
     assert.deepEqual((await onOther('read_board', { reader: 'coordinator' })).messages.map(m => m.seq), [3, 4]);
   });
 
+  await t.test('广播保留发送时的成员，兼容没有名单的旧库和零接收人', async () => {
+    const history = async since => (await (await fetch(base+'/api/swarms/'+other+'?since='+since)).json()).messages;
+    // An old writer posted #5 before the optional broadcasts table existed.
+    const db=openDatabase(join(data,other,'board.sqlite'));
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      db.prepare('INSERT INTO messages VALUES(?,?,?,?,?)').run(5,'coordinator','@all 旧广播','main',new Date().toISOString());
+      db.exec('COMMIT');
+    } finally { db.close(); }
+    assert.equal(Object.hasOwn((await history(4))[0],'broadcast_recipients'),false);
+    const broadcast=()=>c.call('post_message',{swarm_id:other,from:'coordinator',text:'@all 广播'});
+    assert.deepEqual((await broadcast()).wake_targets.map(t=>t.name),['writer']);
+    await c.call('swarm_update_member',{swarm_id:other,name:'writer',state:'killed'});
+    assert.deepEqual((await broadcast()).wake_targets,[]);
+    await c.call('swarm_register',{swarm_id:other,name:'newcomer',role:'worker',thread_id:'newcomer-id',owns:'review'});
+    assert.deepEqual((await history(4)).map(m=>m.broadcast_recipients),[undefined,['writer'],[]]);
+  });
+
   await t.test('并发写入、无缺号无丢失、分页与持久化游标', async () => {
     const start = (await status()).head, count = 120;
     const writes = await Promise.all(Array.from({ length: count }, (_, i) =>
@@ -434,12 +476,17 @@ test('Codex Swarm 本地验收', async t => {
       assert.equal(await page.locator('#messages article').count(), 1);
       await page.locator('#messages .seq').first().click();
       assert.match(page.url(), /#m3$/);
-      await page.locator('.shot').first().click();
-      await page.locator('dialog[open] img').waitFor();
-      await page.waitForFunction(() => document.querySelector('#large').naturalWidth > 0);
-      await page.getByRole('button', { name: '关闭' }).click();
+      await exerciseShotFilter(page);
       await page.locator('#history').selectOption(other);
       await page.getByRole('heading', { name: '历史验收' }).waitFor();
+      await page.locator('[data-page=relations]').click();
+      await page.locator('[data-mode=members]').click();
+      assert.equal(await page.locator('.map .target').count(),0); // Empty snapshot at #7.
+      await page.locator('#previous').click();
+      assert.equal(await page.locator('.map .target').getAttribute('aria-label'),'@writer');
+      await page.locator('#previous').click();
+      assert.match(await page.locator('#graph-event').innerText(),/@all.*未记录广播名单/s);
+      assert.equal(await page.locator('.map .edge').count(),0);
       await page.setViewportSize({ width: 390, height: 844 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       // Render the resource in a sandbox. All data comes through the real stdio tool.
@@ -479,9 +526,7 @@ test('Codex Swarm 本地验收', async t => {
       await tab.locator('[data-page=people]').click();
       assert.ok((await tab.locator('.person .avatar').first().evaluate(n => getComputedStyle(n,'::after').backgroundImage)).includes('data:image/png;base64'));
       await tab.locator('[data-page=feed]').click();
-      await tab.locator('.shot').first().click();
-      await tab.locator('dialog[open] img').evaluate(img => img.decode());
-      await tab.getByRole('button', { name: '关闭' }).click();
+      await exerciseShotFilter(tab);
       await tab.locator('#history').selectOption(other);
       await tab.getByRole('heading', { name: '历史验收' }).waitFor();
       await exerciseHistoryUI({page,tab,c,base,tmp,deletes,swarm_id});

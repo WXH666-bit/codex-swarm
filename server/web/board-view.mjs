@@ -106,6 +106,8 @@ export function mountBoard(api, prose, tokens, createRelations) {
       else button.removeAttribute('aria-current');
     }
     if (name === 'relations') relations.draw();
+    if (name === 'feed') requestAnimationFrame(syncLatest);
+    else syncLatest();
   }
   function go(name) {
     if (api.remember && location.hash) history.replaceState(null,'',location.pathname+location.search);
@@ -303,7 +305,7 @@ export function mountBoard(api, prose, tokens, createRelations) {
         more.textContent = open ? '收起' : '展开全文';
         more.setAttribute('aria-expanded',String(open));
       };
-      more.onclick = () => {if (expanded.has(m.seq)) expanded.delete(m.seq); else expanded.add(m.seq); sync();};
+      more.onclick = () => {if (expanded.has(m.seq)) expanded.delete(m.seq); else expanded.add(m.seq); sync(); syncLatest();};
       sync(); content.append(more);
     }
     if (shots.length) {
@@ -319,17 +321,27 @@ export function mountBoard(api, prose, tokens, createRelations) {
     kind = name;
     for (const b of document.querySelectorAll('[data-kind]')) b.setAttribute('aria-pressed',String(b.dataset.kind===name));
   }
+  function syncLatest() {
+    const button = $('latest'), wrap = button.parentElement;
+    const last = page === 'feed' ? $('messages').querySelector('article:last-of-type') : null;
+    button.disabled = !last;
+    const offscreen = Boolean(last) && last.getBoundingClientRect().bottom > window.innerHeight + 36;
+    button.hidden = !offscreen;
+    wrap.hidden = !offscreen;
+  }
   function drawFeed() {
     const from = $('filter').value, query = $('search').value.trim().toLowerCase();
+    const matching = messages.filter(m=>(!from || m.from===from) &&
+      (!query || (m.text+' @'+m.from+' #'+m.seq+' '+m.channel).toLowerCase().includes(query)));
     for (const counter of document.querySelectorAll('[data-kind-count]')) {
       const name = counter.dataset.kindCount;
-      counter.textContent = String(messages.filter(m=>matchesKind(m,name)).length);
+      counter.textContent = String(matching.filter(m=>matchesKind(m,name)).length);
     }
-    const items = messages.filter(m=>(!from || m.from===from) && matchesKind(m,kind) &&
-      (!query || (m.text+' @'+m.from+' #'+m.seq+' '+m.channel).toLowerCase().includes(query)));
+    const items = matching.filter(m=>matchesKind(m,kind));
     $('messages').replaceChildren(...items.map(article));
     if (!items.length) $('messages').append(empty('没有匹配的消息'));
-    $('latest').disabled = items.length===0;
+    syncLatest();
+    requestAnimationFrame(syncLatest);
     drawSpeakers();
   }
   function drawSpeakers() {
@@ -479,7 +491,9 @@ export function mountBoard(api, prose, tokens, createRelations) {
   $('history').onchange=()=>selectBoard($('history').value);
   $('filter').onchange=drawFeed; $('search').oninput=drawFeed; $('people-search').oninput=drawPeople;
   for (const b of document.querySelectorAll('[data-kind]')) b.onclick=()=>{setKind(b.dataset.kind);drawFeed();};
-  $('latest').onclick=()=>$('messages').querySelector('article:last-of-type')?.scrollIntoView({block:'center'});
+  $('latest').onclick=()=>$('messages').querySelector('article:last-of-type')?.scrollIntoView({block:'end',behavior:'smooth'});
+  window.addEventListener('scroll',syncLatest,{passive:true});
+  window.addEventListener('resize',syncLatest,{passive:true});
   window.addEventListener('hashchange',jump);
   jump();
   async function poll() {await refresh();setTimeout(poll,2000);}

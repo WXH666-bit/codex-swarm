@@ -46,26 +46,23 @@ function topology(board, mode, mentions) {
     }
   }
 
-  // @all reaches every registered member, drawn as a broadcast rather than a node.
-  const everyone = board.members.map(m => m.name);
   function extend(messages) {
     for (let i = frames.length; i < messages.length; i++) {
       const m = messages[i], targets = mentions(m);
-      for (const name of [m.from,...targets]) {
-        if (name !== 'all' && !owners.has(name)) add('@'+name,[name],'未登记的提及','mention',i);
+      const broadcast = m.broadcast_recipients;
+      const directNames = targets.filter(name => name !== 'all' &&
+        (!broadcast || name === m.from || broadcast.includes(name)));
+      for (const name of [m.from,...directNames,...(broadcast ?? [])]) {
+        if (!owners.has(name)) add('@'+name,[name],'未登记的提及','mention',i);
       }
       const senders = new Set(owners.get(m.from));
-      const direct = new Set(targets.filter(name => name !== 'all').flatMap(name => owners.get(name)));
-      const receivers = new Set(direct);
-      if (targets.includes('all')) {
-        for (const name of everyone) {
-          if (name === m.from) continue;
-          for (const node of owners.get(name) ?? []) if (!senders.has(node)) receivers.add(node);
-        }
-      }
+      const direct = new Set(directNames.flatMap(name => owners.get(name)));
+      const receivers = broadcast ? new Set(broadcast.flatMap(name => owners.get(name))) : direct;
+      // Explicit self-mentions keep their loop without implying a doorbell to the sender.
+      const endpoints = new Set([...direct,...receivers]);
       const routes = new Set();
       for (const from of senders) {
-        for (const to of receivers) {
+        for (const to of endpoints) {
           const key = from.id+'>'+to.id;
           if (!pairs.has(key)) pairs.set(key,{from,to,positions:[],direct:[]});
           pairs.get(key).positions.push(i);
@@ -363,6 +360,7 @@ export function mountRelations({ $, el, avatar, ref, mentions, prose, tokens, ge
     route.append(el('strong','@'+m.from));
     const targets=mentions(m);
     if (targets.length) route.append(el('span','→','route-arrow'),el('span',targets.map(n=>'@'+n).join('、')));
+    if (targets.includes('all') && !m.broadcast_recipients) route.append(el('small','未记录广播名单'));
     const time=el('time',new Date(m.timestamp).toLocaleString()); time.dateTime=m.timestamp;
     top.append(ref(m.seq),route,time);
     const summary=el('p',undefined,'event-summary');

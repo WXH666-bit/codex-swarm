@@ -191,8 +191,20 @@ export function deleteBoard(id, force = false) {
 }
 
 const messageColumns = 'SELECT seq,sender AS "from",text,channel,timestamp FROM messages';
-export function messagesAfter(db, since, limit) {
+function messagesAfter(db, since, limit) {
   return db.prepare(messageColumns + ' WHERE seq>? ORDER BY seq LIMIT ?').all(since, limit);
+}
+
+export function replayMessagesAfter(db, since, limit) {
+  const rows = messagesAfter(db, since, limit);
+  if (!rows.length || !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='broadcasts'").get()) return rows;
+  const snapshots = db.prepare('SELECT seq, recipients FROM broadcasts WHERE seq>? AND seq<=?')
+    .all(since, rows.at(-1).seq);
+  const bySeq = new Map(snapshots.map(s => [s.seq, JSON.parse(s.recipients)]));
+  for (const row of rows) {
+    if (bySeq.has(row.seq)) row.broadcast_recipients = bySeq.get(row.seq);
+  }
+  return rows;
 }
 
 function readBoard(db, a, completed) {
@@ -223,7 +235,14 @@ function post(db, a) {
   for (const s of screenshots) insert.run(seq, s.path, s.caption, s.dev, s.ino);
   const readThrough = sender.last_read_seq === seq - 1 ? seq : sender.last_read_seq;
   db.prepare('UPDATE members SET last_post_seq=?, last_read_seq=? WHERE name=?').run(seq, readThrough, a.from);
-  return { seq, head: seq, ...recipients(names, members(db), a.from, a.swarm_id, seq) };
+  const routing = recipients(names, members(db), a.from, a.swarm_id, seq);
+  if (names.has('all')) {
+    // Lazy creation keeps archived pre-upgrade boards readable without a migration.
+    db.exec('CREATE TABLE IF NOT EXISTS broadcasts (seq INTEGER PRIMARY KEY, recipients TEXT NOT NULL)');
+    db.prepare('INSERT INTO broadcasts(seq,recipients) VALUES(?,?)')
+      .run(seq, JSON.stringify(routing.wake_targets.map(target => target.name)));
+  }
+  return { seq, head: seq, ...routing };
 }
 
 export function operate(name, a) {

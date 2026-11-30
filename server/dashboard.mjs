@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { open, realpath, readFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { startOrReuse } from './dashboard-process.mjs';
-import { listBoards, overview, messagesAfter, withBoard, deleteBoard } from './store.mjs';
+import { listBoards, overview, replayMessagesAfter, withBoard, deleteBoard } from './store.mjs';
 import { imageType } from './messages.mjs';
 
 const assets = new Map([
@@ -60,7 +60,7 @@ const server = createServer({ requireHostHeader: false }, async (req, res) => {
       res.writeHead(200, { 'Content-Type': asset[1] });
       return res.end(body);
     }
-    if (url.pathname === '/health') return json(res, 200, { service: 'codex-swarm', pid: process.pid, ...(url.searchParams.has('version') && {version:'0.4.1'}) });
+    if (url.pathname === '/health') return json(res, 200, { service: 'codex-swarm', pid: process.pid, ...(url.searchParams.has('version') && {version:'0.4.2'}) });
     if (url.pathname === '/api/swarms') {
       const history = listBoards({workspace: url.searchParams.get('workspace')});
       return json(res, 200, url.searchParams.get('include') === 'unavailable' ? history : history.boards);
@@ -74,7 +74,7 @@ const server = createServer({ requireHostHeader: false }, async (req, res) => {
     const since = Number(url.searchParams.get('since') ?? 0);
     if (!Number.isSafeInteger(since) || since < 0) return json(res, 400, { error: '无效游标' });
     const board = withBoard(route[1], false, db => ({
-      ...overview(db, route[1]), messages: messagesAfter(db, since, 200),
+      ...overview(db, route[1]), messages: replayMessagesAfter(db, since, 200),
       screenshots: db.prepare('SELECT id,seq,caption FROM screenshots ORDER BY seq,id').all(),
     }));
     json(res, 200, board);
