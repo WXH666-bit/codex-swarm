@@ -11,6 +11,14 @@ export function mountBoard(api, prose, tokens, createRelations) {
   const roles = {coordinator:'Coordinator', worker:'Worker', verifier:'Verifier'};
   const tagLabels = {done:'完成', blocked:'阻塞'};
   const responsibilities = m => [m.owns].flat().filter(Boolean).join(' · ');
+  function ownershipLabels(owns) {
+    if (Array.isArray(owns)) return owns.filter(Boolean);
+    if (!owns) return [];
+    // Older boards sometimes registered a list of paths as one string.
+    const parts = owns.split(/,\s+|[，、\n]/u).map(part=>part.trim()).filter(Boolean);
+    const looksLikePath = part => /[/\\]|\.[\w-]+$/u.test(part);
+    return parts.length > 1 && parts.every(looksLikePath) ? parts : [owns];
+  }
   const messages = [], latestByName = new Map(), expanded = new Set();
   const targetCache = new WeakMap(), kindCache = new WeakMap(), imageCache = new Map();
   let selected = api.initialSwarm, board, revision = 0, cursor = 0;
@@ -238,7 +246,7 @@ export function mountBoard(api, prose, tokens, createRelations) {
       name.append(el('strong','@'+m.name),el('span',roles[m.role] ?? m.role,'role-badge'));
       top.append(avatar(m.name),name,pill(m.state));
       item.append(top);
-      const owns = [m.owns].flat().filter(Boolean);
+      const owns = ownershipLabels(m.owns);
       if (owns.length) {
         const field = el('div',undefined,'field'), chips = el('div',undefined,'owns');
         for (const path of owns) chips.append(el('span',path));
@@ -251,9 +259,10 @@ export function mountBoard(api, prose, tokens, createRelations) {
       field.append(line,bar(head ? m.last_read_seq/head*100 : 0)); item.append(field);
       const last = latestByName.get(m.name);
       if (last) {
-        const excerpt = el('button','#'+last.seq+' · '+last.text,'desc');
-        excerpt.title = '查看最近发言 #'+last.seq;
-        excerpt.onclick = () => ref(last.seq).click();
+        const excerpt = ref(last.seq);
+        excerpt.className = 'person-preview';
+        excerpt.setAttribute('aria-label','查看原文 #'+last.seq+'（@'+m.name+'）');
+        excerpt.replaceChildren(el('span',last.text,'desc'),el('span','查看原文 #'+last.seq,'preview-link'));
         item.append(excerpt);
       } else item.append(el('span','暂无发言','caption'));
       box.append(item);

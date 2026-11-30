@@ -168,8 +168,9 @@ test('Codex Swarm 本地验收', async t => {
   const invoke = (tool, values = {}) => c.call(tool, { swarm_id, ...values });
   const status = () => invoke('swarm_status');
   const post = text => invoke('post_message', { from: 'coordinator', text });
-  const register = (name, role = 'worker') => invoke('swarm_register', {
-    name, role, thread_id: 'thread-' + name, owns: [name + '.md'], workspace: tmp,
+  const authorPaths=['src/author.md','src/'+ 'long-directory/'.repeat(6)+'index.html','src/style.css'];
+  const register = (name, role = 'worker', owns = [name + '.md']) => invoke('swarm_register', {
+    name, role, thread_id: 'thread-' + name, owns, workspace: tmp,
   });
 
   await t.test('双清单、市场定位、带空格路径与原始 stdio', async () => {
@@ -249,7 +250,7 @@ test('Codex Swarm 本地验收', async t => {
   await t.test('全批登记、计划、提及顺序、过滤与短门铃', async () => {
     const plan = { goal: { title: '验收', line: '检查门铃' }, threads: [{ id: 'proof', title: '复核', goal: '检查消息', tasks: ['author','verifier'] }] };
     await invoke('swarm_set_plan', plan);
-    await register('author');
+    await register('author','worker',authorPaths.join(', '));
     const early = await post('请@verifier，@author；@verifier @unknown @unknown');
     assert.deepEqual(early.unresolved_mentions, ['verifier','unknown']);
     assert.deepEqual(early.wake_targets.map(t => t.name), ['author']);
@@ -274,7 +275,7 @@ test('Codex Swarm 本地验收', async t => {
       assert.ok(target.doorbell_text.includes('"reader":"' + target.name + '"'));
       assert.ok(!target.doorbell_text.includes('@whoops'));
     }
-    const reverse = await invoke('post_message', { from: 'verifier', text: '@coordinator [done]' });
+    const reverse = await invoke('post_message', { from: 'verifier', text: '@coordinator [done] '+'已完成复核。'.repeat(35) });
     assert.deepEqual(reverse.unresolved_mentions, []);
     assert.deepEqual(reverse.wake_targets.map(t => t.thread_id), ['main-thread']);
     const beside = await post('.@verifier，(@author) -@verifier');
@@ -451,9 +452,17 @@ test('Codex Swarm 本地验收', async t => {
       assert.equal(await page.locator('#m2 .more').getAttribute('aria-expanded'), 'true');
       await page.locator('#search').fill('');
       await page.locator('[data-page=people]').click();
+      const authorCard=page.locator('#roster .person').filter({has:page.getByText('@author',{exact:true})});
+      assert.deepEqual(await authorCard.locator('.owns span').allTextContents(),authorPaths);
+      const bottoms=await page.locator('#roster .person-preview').evaluateAll(links=>links
+        .filter(link=>link.closest('article').offsetTop===links[0].closest('article').offsetTop)
+        .map(link=>Math.round(link.getBoundingClientRect().bottom)));
+      assert.ok(bottoms.length>=2 && new Set(bottoms).size===1);
       await page.locator('#people-search').fill('verifier.md');
       assert.equal(await page.locator('#roster .person').count(), 1);
-      await page.locator('#roster .desc').click();
+      assert.ok(await page.locator('#roster .desc').evaluate(n=>n.scrollHeight>n.clientHeight &&
+        n.clientHeight===2*parseFloat(getComputedStyle(n).lineHeight)));
+      await page.getByRole('link',{name:'查看原文 #3（@verifier）'}).click();
       assert.match(page.url(), /#m3$/);
       await page.locator('[data-page=relations]').click();
       await page.setViewportSize({width:390,height:844});
@@ -524,6 +533,9 @@ test('Codex Swarm 本地验收', async t => {
       await tab.locator('#graph-event .seq').click();
       assert.equal(await tab.locator('#m2.focused').isVisible(), true);
       await tab.locator('[data-page=people]').click();
+      const longChip=tab.getByText(authorPaths[1],{exact:true}).filter({visible:true});
+      assert.ok(await longChip.evaluate(n=>n.clientHeight>parseFloat(getComputedStyle(n).lineHeight) &&
+        n.getBoundingClientRect().bottom<=n.closest('.person').querySelector('.cursor-line').getBoundingClientRect().top));
       assert.ok((await tab.locator('.person .avatar').first().evaluate(n => getComputedStyle(n,'::after').backgroundImage)).includes('data:image/png;base64'));
       await tab.locator('[data-page=feed]').click();
       await exerciseShotFilter(tab);

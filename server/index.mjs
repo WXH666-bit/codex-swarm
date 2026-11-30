@@ -50,7 +50,7 @@ async function handle(line) {
     case 'initialize':
       result = {
         protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-        capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'codex-swarm', version: '0.4.2' },
+        capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'codex-swarm', version: '0.4.3' },
       };
       break;
     case 'ping': result = {}; break;
