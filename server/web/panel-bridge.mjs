@@ -45,7 +45,7 @@ export async function startPanel() {
   const read = args => call('swarm_board_data', args);
   try {
     await request('ui/initialize', {
-      appInfo: { name: 'codex-swarm', version: '0.4.0' }, appCapabilities: {}, protocolVersion: '2026-01-26',
+      appInfo: { name: 'codex-swarm', version: '0.4.1' }, appCapabilities: {}, protocolVersion: '2026-01-26',
     });
     send({ method: 'ui/notifications/initialized', params: {} });
     selectBoard = mountBoard({

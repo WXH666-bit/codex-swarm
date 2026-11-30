@@ -36,7 +36,7 @@ export function mountBoard(api, prose, tokens, createRelations) {
     };
     return link;
   }
-  const relations = createRelations({$,el,avatar,ref,mentions,getBoard:()=>board,getMessages:()=>messages});
+  const relations = createRelations({$,el,avatar,ref,mentions,prose,tokens,getBoard:()=>board,getMessages:()=>messages});
   function show(name) {
     if (page === 'relations' && name !== page) relations.stop();
     page = name;

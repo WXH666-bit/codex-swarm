@@ -9,10 +9,91 @@ import { coordinatorId } from '../contracts.mjs';
 import { exerciseHistory, exerciseHistoryUI } from './history-cases.mjs';
 import { client } from './client.mjs';
 import { openDatabase } from '../store.mjs';
+import { routeGeometry } from '../web/relations.mjs';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
 const readJSON = async path => JSON.parse(await readFile(path, 'utf8'));
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB/gAAAAASUVORK5CYII=', 'base64');
+
+test('外圈通信绕开中间六边形，双向连线使用独立弧线', () => {
+  const coordinator={x:0,y:0}, top={x:0,y:-133}, bottom={x:0,y:133};
+  const points=[coordinator,top,bottom];
+  const forward=routeGeometry(top,bottom,points), backward=routeGeometry(bottom,top,points);
+  assert.ok(Math.abs(forward.x)>72+14 && Math.abs(backward.x)>72+14, '徽章边缘避开 Coordinator');
+  assert.ok(forward.x*backward.x<0, '双向通信分到两侧');
+
+  const left={x:-155,y:200}, right={x:155,y:200};
+  const unobstructed=routeGeometry(left,right,[coordinator,left,right]);
+  const blocker={x:unobstructed.x,y:unobstructed.y};
+  const rerouted=routeGeometry(left,right,[coordinator,left,right,blocker]);
+  assert.ok(Math.abs(rerouted.y-blocker.y)>54+9, '避让非 Coordinator 节点');
+});
+
+async function exercisePlayback(view) {
+  const slider = view.locator('#timeline'), event = view.locator('#graph-event');
+  const nodes = view.locator('.map'), author = nodes.getByRole('button', {name:'@author',exact:true});
+  const verifier = nodes.getByRole('button', {name:'@verifier',exact:true});
+  await view.locator('[data-mode=members]').click();
+  const shell = author.locator('path.node-shell');
+  assert.deepEqual(await shell.evaluate(path => [[0,0],[60,0],[60,40]].map(
+    ([x,y]) => path.isPointInFill(new DOMPoint(x,y)))), [true,true,false]);
+  assert.equal(await author.locator('path.bell-ring').getAttribute('d'), await shell.getAttribute('d'));
+  await slider.press('Home');
+  await view.locator('#play').click();
+  await event.locator('.seq').filter({hasText:/^#2$/}).waitFor();
+  await view.locator('#play').click();
+  assert.equal(await slider.inputValue(), '2');
+  assert.equal(await event.locator('mark.done').textContent(), '[done]');
+  assert.match(await event.locator('.event-route').textContent(), /@author→@coordinator/);
+  assert.ok(await event.locator('time').getAttribute('datetime'));
+  assert.equal(await nodes.locator('.sender').getAttribute('aria-label'), '@author');
+  assert.match(await verifier.getAttribute('class'), /target/);
+  assert.equal(await nodes.locator('.seq-badge text').first().textContent(), '#2');
+  const badges=nodes.locator('.badge-layer');
+  assert.equal(await badges.evaluate(layer => layer.previousElementSibling.contains(
+    layer.ownerSVGElement.querySelector('.node'))), true);
+  assert.equal(await badges.locator('.seq-badge').first().evaluate(b => getComputedStyle(b).pointerEvents), 'none');
+  assert.ok(await nodes.locator('.edge[d*=" C "]').count(), 'self mention loops back');
+  const pathCount = await nodes.locator('.edge').count();
+  assert.equal(await badges.locator('.seq-badge').count(), pathCount);
+  assert.equal(await nodes.locator('.edge-flow').count(), pathCount);
+  assert.ok(await nodes.locator('.edge-history').count() > pathCount);
+  const to = await nodes.locator('.signal:has(.edge[d*=" C "])').getAttribute('data-from');
+  const trail = nodes.locator('.edge-history[data-from="0"][data-to="'+to+'"]');
+  const reply = nodes.locator('.edge-history[data-from="'+to+'"][data-to="0"]');
+  assert.notEqual(await trail.getAttribute('d'), await reply.getAttribute('d'));
+  assert.equal(await trail.getAttribute('data-count'), '1');
+
+  const retained = await author.elementHandle();
+  await verifier.hover();
+  assert.ok(await nodes.locator('.edge-history.is-related').count());
+  assert.ok(await nodes.locator('.node.dim').count());
+  await view.locator('#next').click();
+  assert.equal(await retained.evaluate(n => n.isConnected), true);
+  await retained.dispose();
+  assert.equal(await event.locator('.seq').textContent(), '#3');
+  assert.match(await verifier.getAttribute('class'), /sender/);
+  await verifier.click();
+  assert.equal(await verifier.getAttribute('aria-pressed'), 'true');
+  const detail = view.locator('#graph-detail');
+  assert.deepEqual(await detail.locator('.seq span').allTextContents(), ['收到','收到','发出']);
+  await detail.getByRole('button', {name:'取消选中'}).click();
+  assert.equal(await detail.isVisible(), false);
+  await view.locator('#next').click();
+  assert.equal(await trail.getAttribute('data-count'), '2');
+  await slider.press('Home');
+  assert.equal(await trail.getAttribute('data-count'), '1');
+  assert.equal(await nodes.getByRole('button',{name:'@whoops',exact:true}).count(), 0);
+  await view.locator('#live').click();
+  assert.equal(await view.locator('#live').getAttribute('aria-pressed'), 'true');
+  assert.equal(await author.locator('.node-status').getAttribute('data-state'), 'done');
+  await view.locator('[data-mode=groups]').click();
+  assert.equal(await nodes.getByRole('button',{name:'复核',exact:true}).locator('progress').isVisible(), true);
+  await view.locator('[data-mode=members]').click();
+  await slider.press('Home');
+  await slider.press('ArrowRight');
+  assert.equal(await author.locator('.node-status').isVisible(), false);
+}
 
 async function stopDashboard(data) {
   let record;
@@ -333,9 +414,15 @@ test('Codex Swarm 本地验收', async t => {
       await page.locator('#roster .desc').click();
       assert.match(page.url(), /#m3$/);
       await page.locator('[data-page=relations]').click();
-      await page.locator('#play').click();
-      await page.locator('#timeline').evaluate(n => { n.value=2; n.dispatchEvent(new Event('input')); });
-      await page.locator('[data-mode=members]').click();
+      await page.setViewportSize({width:390,height:844});
+      const rail = await page.locator('#timeline').boundingBox();
+      await page.mouse.move(rail.x + rail.width - 6, rail.y + rail.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(rail.x + 2, rail.y + rail.height / 2, {steps:8});
+      await page.mouse.up();
+      assert.equal(await page.locator('#graph-event .seq').textContent(), '#1');
+      await exercisePlayback(page);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       assert.ok(await page.locator('.map .edge').count() > 0);
       assert.equal(await page.locator('.map').getByRole('button', {name:'@fenced',exact:true}).count(), 0);
       await page.locator('.map').getByRole('button', {name:'@verifier',exact:true}).click();
@@ -382,6 +469,13 @@ test('Codex Swarm 本地验收', async t => {
       assert.equal(await tab.locator('.board-brand img').evaluate(img => img.naturalWidth), 256);
       await tab.locator('[data-page=relations]').click();
       await tab.locator('svg.map').waitFor();
+      await page.emulateMedia({reducedMotion:'reduce'});
+      await exercisePlayback(tab);
+      assert.equal(await tab.locator('.edge-flow').first().evaluate(n => getComputedStyle(n).animationName), 'none');
+      assert.equal(await tab.locator('body').evaluate(n => getComputedStyle(n).backgroundColor), 'rgb(255, 255, 255)');
+      assert.ok(await tab.locator('html').evaluate(n => n.scrollWidth <= innerWidth));
+      await tab.locator('#graph-event .seq').click();
+      assert.equal(await tab.locator('#m2.focused').isVisible(), true);
       await tab.locator('[data-page=people]').click();
       assert.ok((await tab.locator('.person .avatar').first().evaluate(n => getComputedStyle(n,'::after').backgroundImage)).includes('data:image/png;base64'));
       await tab.locator('[data-page=feed]').click();
