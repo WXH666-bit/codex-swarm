@@ -28,7 +28,10 @@ export function mountBoard(api, prose, tokens, createRelations) {
   function avatar(name) {
     let hash = 0;
     for (const c of name) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
-    const image = el('span',undefined,'avatar ' + (name === 'coordinator' ? 'captain-bot' : 'tone' + hash % 5));
+    let variant = 'tone' + hash % 4;
+    if (name === 'coordinator') variant = 'captain-bot';
+    else if (board?.members.some(m=>m.name===name && m.role==='verifier')) variant = 'verifier-cloud';
+    const image = el('span',undefined,'avatar ' + variant);
     image.setAttribute('aria-hidden','true');
     return image;
   }

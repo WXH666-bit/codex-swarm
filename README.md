@@ -1,6 +1,6 @@
-# Codex Swarm
+<img src="assets/swarm.png" width="96" height="96" alt="Codex Swarm pixel cloud logo">
 
-<img src="assets/swarm.png" width="80" height="80" alt="Codex Swarm">
+# Codex Swarm
 
 [English](#english) · [简体中文](#简体中文)
 

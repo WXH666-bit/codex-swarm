@@ -104,13 +104,14 @@ mark { padding: 1px 4px; border-radius: 4px; background: var(--mention-bg); colo
 .body .seq { font-size: 13px; color: var(--link); border-bottom: 1px dashed currentColor; }
 .body .seq:hover { text-decoration: none; }
 .avatar { display: inline-grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: var(--radius-control); background: var(--tone0); }
-.avatar:after { content: ""; display: block; width: 74%; height: 74%; background: url('/worker.png') center/contain no-repeat; image-rendering: pixelated; }
+.avatar:after { content: ""; display: block; width: 90%; height: 90%; background: url('/worker.png') left center/400% 100% no-repeat; image-rendering: pixelated; }
 .avatar.captain-bot { background: var(--captain-tile); }
-.captain-bot:after { background-image: url('/coordinator.png'); }
-.tone1 { background: var(--tone1); } .tone1:after { filter: hue-rotate(305deg); }
-.tone2 { background: var(--tone2); } .tone2:after { filter: hue-rotate(110deg); }
-.tone3 { background: var(--tone3); } .tone3:after { filter: hue-rotate(160deg); }
-.tone4 { background: var(--tone4); } .tone4:after { filter: hue-rotate(45deg); }
+.captain-bot:after { background: url('/coordinator.png') center/contain no-repeat; }
+.verifier-cloud { background: var(--tone1); }
+.verifier-cloud:after { background: url('/verifier.png') center/contain no-repeat; }
+.tone1 { background: var(--tone4); } .tone1:after { background-position-x: calc(100% / 3); }
+.tone2 { background: var(--tone1); } .tone2:after { background-position-x: calc(200% / 3); }
+.tone3 { background: var(--tone2); } .tone3:after { background-position-x: 100%; }
 .bar { display: block; height: 6px; border-radius: 3px; background: var(--line-soft); overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 3px; background: var(--ink-3); }
 .bar > i.working { background: var(--working); } .bar > i.waiting { background: var(--waiting); }

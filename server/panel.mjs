@@ -12,7 +12,7 @@ export async function panelHtml() {
     ['index.html', 'board.css', 'text.mjs', 'workspace.mjs', 'relations.mjs', 'board-view.mjs', 'panel-bridge.mjs'].map(asset));
   // Embed the artwork for the sandboxed panel alongside its styles and scripts.
   let styles = css;
-  for (const name of ['worker', 'coordinator']) {
+  for (const name of ['worker', 'coordinator', 'verifier']) {
     const data = await readFile(new URL('./web/' + name + '.png', import.meta.url));
     styles = styles.replace('/' + name + '.png', 'data:image/png;base64,' + data.toString('base64'));
   }
