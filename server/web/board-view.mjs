@@ -256,10 +256,11 @@ export function mountBoard(api, prose, tokens, createRelations) {
         field.append(el('small','负责范围'),chips); item.append(field);
       }
       const field = el('div',undefined,'field'), line = el('div',undefined,'cursor-line'), read = el('span');
-      read.append('已读至 ',el('b','#'+m.last_read_seq),' / '+head);
+      const readCount = m.read_count ?? m.last_read_seq;
+      read.append('已读 ',el('b',String(readCount)),' / '+head+' 条');
       line.append(read);
-      if (head > m.last_read_seq && !['done','killed'].includes(m.state)) line.append(el('span',(head-m.last_read_seq)+' 条未读','unread'));
-      field.append(line,bar(head ? m.last_read_seq/head*100 : 0)); item.append(field);
+      if (head > readCount && !['done','killed'].includes(m.state)) line.append(el('span',(head-readCount)+' 条未读','unread'));
+      field.append(line,bar(head ? readCount/head*100 : 0)); item.append(field);
       const last = latestByName.get(m.name);
       if (last) {
         const excerpt = ref(last.seq);

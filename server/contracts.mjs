@@ -32,8 +32,9 @@ export const tools = [
   tool('swarm_status', '读取状态、成员与最新消息编号。', swarm),
   tool('post_message', '发布消息，返回短门铃与未登记的提及。调用方负责逐一投递门铃。', {
     ...swarm, from: member, text: string, channel: string,
+    ack_seqs: { ...array(integer(1)), description: '本次明确处理或确认的本板既有消息编号；仅转述或转派时省略。任一编号无效会拒绝整次发帖，本次确认也不会登记。修正编号后可重试。' },
   }, ['swarm_id', 'from', 'text']),
-  tool('read_board', '按升序分页读取，或通过 seqs 查阅引用。reader 仅推进连续已读范围。', {
+  tool('read_board', '按升序分页读取，或通过 seqs 查阅引用。运行中传 reader 会登记实际返回的消息；省略 since 从连续已读位置续读。', {
     ...swarm, reader: member, since: integer(0), seqs: array(integer(1)), limit: integer(1),
   }, ['swarm_id']),
   {

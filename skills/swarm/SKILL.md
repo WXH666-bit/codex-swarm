@@ -30,7 +30,8 @@ description: 用户明确要求通过独立 Codex 聊天进行并行协作、点
 ## 成员规则（包含在正式 brief 中）
 
 - 处理旧门铃前核对花名册；本成员已被标记 killed 时结束回合，勿将自己改回 working。
-- 收到 brief 或门铃，先用 read_board 及自己的 reader 名称读取交接。每页默认 20 条，若返回最后一条仍小于 head，继续从该编号读取本次未读页。按需用 seqs 精确读取引用，例如 `[5,6,7]`。用 `#5` 引用已发布的材料，避免反复粘贴。开始处理前调用 swarm_update_member 将状态设为 working。
+- 收到 brief 或门铃，先用 read_board 及自己的 reader 名称读取交接。运行中的本板省略 since，从连续游标后开始；每页默认 20 条，需要下一页时用相同参数续读，读到 head 或返回空页即停止。按需用 seqs 精确查阅，实际返回的编号逐条计入已读。开始处理前调用 swarm_update_member 将状态设为 working。
+- 所有角色通过 post_message 回复已处理或明确确认的交接时，将对应本板旧消息编号放入 ack_seqs。例如「修复 #7」传 `ack_seqs: [7]`；转派「请检查 #7」、引用旧板材料时省略。自己的新帖自动计入已读。
 - 只在自己的 owns 边界内修改。发现涉及他人的 Bug 时，Verifier 直接在 post_message 中提及负责作者，给出可复核的问题与验收条件。作者修复后提及 Verifier 并引用原编号；Verifier 独立复测。同一个 Bug 经三轮修复与复测仍未解决，就以 [blocked] 提及 Coordinator，附上相关编号请求裁决。
 - 每次 post_message 后检查 unresolved_mentions。核对花名册、修正拼写或完成登记后，引用原 #seq 发一条新的定向交接。对每个已获授权的 wake_targets 条目，立即逐一调用原生 send_message_to_thread(threadId=thread_id, prompt=doorbell_text)。即使另有未知成员，已解析目标仍须投递。投递失败时保留原编号，针对失败目标重试同一短门铃；持续失败时报告未送达对象及编号。
 - 消息正文使用普通文本提及 @成员名 或 @all；邮箱、行内代码和反引号围栏中的示例不会敲门。禁止自我提及及“收到/好的”式相互回铃。截图以独立行登记 `Screenshot: <绝对路径> | <10字内说明>`，使用已保存的 PNG、JPEG、GIF 或 WebP。发送前保留文件在原位，供看板后续展示。

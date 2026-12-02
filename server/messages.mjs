@@ -35,7 +35,7 @@ export function recipients(names, members, sender, swarmId, seq) {
   const wake_targets = [...targets].filter(m => m.name !== sender && m.state !== 'killed').map(m => ({
     name: m.name, thread_id: m.thread_id, since: m.last_read_seq,
     doorbell_text: '[codex-swarm] #' + seq + ' 来自 ' + sender +
-      '。请先调用 read_board(' + JSON.stringify({ swarm_id: swarmId, reader: m.name, since: m.last_read_seq }) + ')。',
+      '。请先调用 read_board(' + JSON.stringify({ swarm_id: swarmId, reader: m.name }) + ')。',
   }));
   return { wake_targets, unresolved_mentions: unresolved };
 }

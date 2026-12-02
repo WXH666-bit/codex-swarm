@@ -61,7 +61,7 @@ const server = createServer({ requireHostHeader: false }, async (req, res) => {
       res.writeHead(200, { 'Content-Type': asset[1] });
       return res.end(body);
     }
-    if (url.pathname === '/health') return json(res, 200, { service: 'codex-swarm', pid: process.pid, ...(url.searchParams.has('version') && {version:'0.4.5'}) });
+    if (url.pathname === '/health') return json(res, 200, { service: 'codex-swarm', pid: process.pid, ...(url.searchParams.has('version') && {version:'0.4.6'}) });
     if (url.pathname === '/api/swarms') {
       const history = listBoards({workspace: url.searchParams.get('workspace')});
       return json(res, 200, url.searchParams.get('include') === 'unavailable' ? history : history.boards);

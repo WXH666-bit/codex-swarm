@@ -39,9 +39,19 @@ async function exercisePlayback(view) {
     ([x,y]) => path.isPointInFill(new DOMPoint(x,y)))), [true,true,false]);
   assert.equal(await author.locator('path.bell-ring').getAttribute('d'), await shell.getAttribute('d'));
   await slider.press('Home');
-  await view.locator('#play').click();
-  await event.locator('.seq').filter({hasText:/^#2$/}).waitFor();
-  await view.locator('#play').click();
+  assert.equal(await slider.inputValue(), '1');
+  const play = view.locator('#play');
+  await play.click();
+  await view.locator('#previous:enabled').waitFor();
+  await play.click();
+  const pausedAt = Number(await slider.inputValue());
+  assert.ok(pausedAt >= 2, '播放应至少前进一步');
+  assert.equal(await play.getAttribute('data-playing'), 'false');
+  await delay(1250); // Observe the paused position across a full one-second playback tick.
+  assert.equal(Number(await slider.inputValue()), pausedAt, '暂停后应停在点击时的位置');
+
+  await slider.press('Home');
+  await view.locator('#next').click();
   assert.equal(await slider.inputValue(), '2');
   assert.equal(await event.locator('mark.done').textContent(), '[done]');
   assert.match(await event.locator('.event-route').textContent(), /@author→@coordinator/);
@@ -163,7 +173,7 @@ test('Codex Swarm 本地验收', async t => {
     return c;
   }
   const pool = [launch(), launch(legacy), launch(), launch(legacy)];
-  let c = pool[0], swarm_id, other, base;
+  let c = pool[0], swarm_id, other, progressBoard, base;
   const args = { title: '消息验收', workspace: tmp };
   const invoke = (tool, values = {}) => c.call(tool, { swarm_id, ...values });
   const status = () => invoke('swarm_status');
@@ -232,7 +242,7 @@ test('Codex Swarm 本地验收', async t => {
       pool[3].call('swarm_open_board'),
     ]);
     assert.equal(new Set(results.map(r => new URL(r.dashboard_url).origin)).size, 1);
-    [swarm_id, other] = results.map(r => r.swarm_id);
+    [swarm_id, other, progressBoard] = results.map(r => r.swarm_id);
     base = new URL(results[0].dashboard_url).origin;
     const states = await Promise.all(results.slice(0, 3).map(r => c.call('swarm_status', { swarm_id: r.swarm_id })));
     assert.deepEqual(states.map(s => s.members[0].thread_id), ['main-thread','nested-id','explicit-id']);
@@ -295,6 +305,59 @@ test('Codex Swarm 本地验收', async t => {
     assert.equal(reply.wake_targets[0].since, 2);
     await onOther('post_message', { from: 'coordinator', text: '尚未读到上一条' });
     assert.deepEqual((await onOther('read_board', { reader: 'coordinator' })).messages.map(m => m.seq), [3, 4]);
+  });
+
+  await t.test('已读总数包含自己的帖子、显式确认和跳读；续读仍从缺口开始', async () => {
+    const call = (name,args={}) => c.call(name,{swarm_id:progressBoard,...args});
+    const postAs = (from,text,ack_seqs) => call('post_message',{from,text,ack_seqs});
+    const check = async (cursor,count) => {
+      const m = (await call('swarm_status')).members[0];
+      assert.deepEqual([m.last_read_seq,m.read_count],[cursor,count]);
+    };
+    await call('swarm_register',{name:'review',role:'verifier',thread_id:'progress-review',owns:'验收'});
+    for (let seq=1;seq<=7;seq++) await postAs('review','验收记录 '+seq);
+    await call('read_board',{reader:'coordinator',limit:6});
+    await check(6,6);
+    await assert.rejects(postAs('coordinator','无效的混合确认',[7,70]),/ack_seqs/);
+    assert.equal((await call('swarm_status')).head,7);
+    await check(6,6);
+    assert.equal((await postAs('coordinator','已修复 #7，并完成复核。',[7,7])).seq,8);
+    await check(8,8);
+    for (let seq=9;seq<=31;seq++) await postAs('review','验收记录 '+seq);
+    await call('read_board',{reader:'coordinator',limit:1});
+    await check(9,9);
+    await call('read_board',{seqs:[10,11]});
+    await Promise.all(pool.slice(0,2).map(proc=>proc.call('read_board',{
+      swarm_id:progressBoard,reader:'coordinator',seqs:[31,31,70]})));
+    await check(9,10);
+    const verifier=(await call('swarm_status')).members[1];
+    assert.deepEqual([verifier.last_read_seq,verifier.read_count],[7,30]);
+  });
+
+  await t.test('旧板可只读统计自发帖，补齐已读缺口后合并编号', async () => {
+    const {swarm_id:id}=await c.call('swarm_init',{...args,coordinator_thread_id:'old-progress'});
+    const call=(name,params={})=>c.call(name,{swarm_id:id,...params});
+    await call('swarm_register',{name:'worker',role:'worker',thread_id:'old-worker',owns:'检查'});
+    await call('post_message',{from:'worker',text:'问题'});
+    await call('post_message',{from:'coordinator',text:'请别人处理 #1'});
+    await call('swarm_close',{summary:'旧版记录'});
+    const file=join(data,id,'board.sqlite');
+    const db=openDatabase(file);
+    try { db.exec('BEGIN IMMEDIATE; DROP TABLE read_receipts; DROP INDEX messages_by_sender; COMMIT'); }
+    finally { db.close(); }
+    await call('read_board',{reader:'coordinator',seqs:[1]});
+    const m=(await call('swarm_status')).members[0];
+    assert.deepEqual([m.last_read_seq,m.read_count],[0,1]);
+    const archived=openDatabase(file);
+    try { assert.equal(archived.prepare("SELECT 1 FROM sqlite_schema WHERE name='read_receipts'").get(),undefined); }
+    finally { archived.close(); }
+    await call('swarm_reopen');
+    await call('post_message',{from:'worker',text:'复核'});
+    await call('read_board',{reader:'coordinator',seqs:[3]});
+    const updated=await call('swarm_update_member',{name:'coordinator',state:'working',last_read_seq:1});
+    assert.equal(updated.last_read_seq,3);
+    assert.equal((await call('swarm_status')).members[0].read_count,3);
+    await call('swarm_delete',{force:true});
   });
 
   await t.test('广播保留发送时的成员，兼容没有名单的旧库和零接收人', async () => {
@@ -433,6 +496,16 @@ test('Codex Swarm 本地验收', async t => {
     try {
       const page = await context.newPage(), errors = [];
       page.on('pageerror', e => errors.push(e.message));
+      await page.goto(base + '/?swarm=' + progressBoard);
+      await page.locator('[data-page=people]').click();
+      const progressCard=page.locator('#roster .person').filter({hasText:'@coordinator'});
+      await progressCard.getByText('已读 10 / 31 条',{exact:true}).waitFor();
+      assert.equal(await progressCard.locator('.unread').textContent(),'21 条未读');
+      assert.ok(Math.abs(parseFloat(await progressCard.locator('.bar i').evaluate(n=>n.style.width))-1000/31)<0.01);
+      if (process.env.SWARM_TEST_PREVIEW) await progressCard.screenshot({path:join(parent,'read-progress-preview.png')});
+      const next=await c.call('read_board',{swarm_id:progressBoard,reader:'coordinator',limit:1});
+      assert.equal(next.messages[0].seq,10);
+      await progressCard.getByText('已读 11 / 31 条',{exact:true}).waitFor();
       await page.goto(base + '/?swarm=' + swarm_id);
       await page.getByRole('heading', { name: '消息验收' }).waitFor();
       await page.locator('.board-brand img').evaluate(img => img.decode());
@@ -533,6 +606,8 @@ test('Codex Swarm 本地验收', async t => {
       await tab.locator('#graph-event .seq').click();
       assert.equal(await tab.locator('#m2.focused').isVisible(), true);
       await tab.locator('[data-page=people]').click();
+      const boardState=await status(), coordinator=boardState.members[0];
+      await tab.getByText('已读 '+coordinator.read_count+' / '+boardState.head+' 条',{exact:true}).first().waitFor();
       const longChip=tab.getByText(authorPaths[1],{exact:true}).filter({visible:true});
       assert.ok(await longChip.evaluate(n=>n.clientHeight>parseFloat(getComputedStyle(n).lineHeight) &&
         n.getBoundingClientRect().bottom<=n.closest('.person').querySelector('.cursor-line').getBoundingClientRect().top));

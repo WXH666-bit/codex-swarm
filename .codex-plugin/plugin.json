@@ -1,6 +1,6 @@
 {
   "name": "codex-swarm",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "为原生 Codex 聊天提供本地共享消息板、门铃路由和实时验收看板。",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

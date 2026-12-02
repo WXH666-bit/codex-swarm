@@ -39,11 +39,17 @@ function transaction(db, write, work) {
   }
 }
 
+const readSchema = [
+  'CREATE TABLE IF NOT EXISTS read_receipts (reader TEXT, seq INTEGER, PRIMARY KEY(reader,seq)) WITHOUT ROWID',
+  'CREATE INDEX IF NOT EXISTS messages_by_sender ON messages(sender,seq)',
+].join(';');
+
 const schema = [
   "CREATE TABLE swarm (title TEXT, workspace TEXT, created TEXT, status TEXT DEFAULT 'running', summary TEXT, plan TEXT)",
   "CREATE TABLE members (name TEXT PRIMARY KEY, thread_id TEXT UNIQUE, role TEXT, owns TEXT, workspace TEXT, state TEXT DEFAULT 'working', last_read_seq INTEGER DEFAULT 0, last_post_seq INTEGER DEFAULT 0)",
   'CREATE TABLE messages (seq INTEGER PRIMARY KEY, sender TEXT, text TEXT, channel TEXT, timestamp TEXT)',
   'CREATE TABLE screenshots (id INTEGER PRIMARY KEY, seq INTEGER, path TEXT, caption TEXT, dev TEXT, ino TEXT)',
+  readSchema,
 ].join(';');
 
 export function createBoard({ title, workspace }, threadId) {
@@ -114,7 +120,16 @@ function member(db, name) {
 
 export function overview(db, id) {
   const row = db.prepare('SELECT * FROM swarm').get();
-  return { ...row, plan: row.plan ? JSON.parse(row.plan) : null, swarm_id: id, head: head(db), members: members(db) };
+  // Archived boards from earlier versions can be inspected without a schema change.
+  const hasReceipts = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='read_receipts' AND type='table'").get();
+  const countOwn = db.prepare('SELECT count(*) AS n FROM messages WHERE sender=? AND seq>?');
+  const countRead = hasReceipts && db.prepare('SELECT count(*) AS n FROM read_receipts WHERE reader=? AND seq>?');
+  const roster = members(db);
+  for (const m of roster) {
+    m.read_count = m.last_read_seq + countOwn.get(m.name, m.last_read_seq).n
+      + (countRead?.get(m.name, m.last_read_seq).n ?? 0);
+  }
+  return { ...row, plan: row.plan ? JSON.parse(row.plan) : null, swarm_id: id, head: head(db), members: roster };
 }
 
 function boardRecord(db) {
@@ -207,6 +222,25 @@ export function replayMessagesAfter(db, since, limit) {
   return rows;
 }
 
+// Own posts already have a durable record. Keep receipts only for other authors
+// beyond the contiguous cursor, then discard them as gaps are filled.
+function recordReads(db, reader, cursor, seqs) {
+  db.exec(readSchema);
+  db.prepare(`INSERT OR IGNORE INTO read_receipts(reader,seq)
+    SELECT ?,seq FROM messages WHERE seq IN (SELECT value FROM json_each(?)) AND seq>? AND sender<>?`)
+    .run(reader, JSON.stringify(seqs), cursor, reader);
+  const known = db.prepare(`SELECT seq FROM messages WHERE sender=? AND seq>?
+    UNION ALL SELECT seq FROM read_receipts WHERE reader=? AND seq>? ORDER BY seq`);
+  let next = cursor;
+  for (const row of known.iterate(reader, cursor, reader, cursor)) {
+    if (row.seq !== next + 1) break;
+    next = row.seq;
+  }
+  db.prepare('UPDATE members SET last_read_seq=? WHERE name=?').run(next, reader);
+  db.prepare('DELETE FROM read_receipts WHERE reader=? AND seq<=?').run(reader, next);
+  return next;
+}
+
 function readBoard(db, a, completed) {
   const cursor = a.reader ? member(db, a.reader).last_read_seq : 0;
   const limit = a.limit ?? 20;
@@ -214,14 +248,7 @@ function readBoard(db, a, completed) {
     ? db.prepare(messageColumns + ' WHERE seq IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT ?')
       .all(JSON.stringify(a.seqs), a.limit ?? a.seqs.length)
     : messagesAfter(db, a.since ?? cursor, limit);
-  if (a.reader && !completed) {
-    let next = cursor;
-    for (const row of messages) {
-      if (row.seq === next + 1) next++;
-      else if (row.seq > next) break;
-    }
-    if (next > cursor) db.prepare('UPDATE members SET last_read_seq=? WHERE name=?').run(next, a.reader);
-  }
+  if (a.reader && !completed) recordReads(db, a.reader, cursor, messages.map(m => m.seq));
   return { messages, head: head(db) };
 }
 
@@ -230,11 +257,17 @@ function post(db, a) {
   if (sender.state === 'killed') throw new Error('成员已终止，不能发帖');
   const { names, screenshots } = parseMessage(a.text);
   const seq = head(db) + 1;
+  const acknowledgments = [...new Set(a.ack_seqs ?? [])];
+  if (acknowledgments.length) {
+    const found = db.prepare('SELECT count(*) AS n FROM messages WHERE seq IN (SELECT value FROM json_each(?))')
+      .get(JSON.stringify(acknowledgments)).n;
+    if (found !== acknowledgments.length) throw new Error('ack_seqs 只能确认当前看板上已存在的消息编号');
+  }
   db.prepare('INSERT INTO messages VALUES(?,?,?,?,?)').run(seq, a.from, a.text, a.channel ?? 'main', new Date().toISOString());
   const insert = db.prepare('INSERT INTO screenshots(seq,path,caption,dev,ino) VALUES(?,?,?,?,?)');
   for (const s of screenshots) insert.run(seq, s.path, s.caption, s.dev, s.ino);
-  const readThrough = sender.last_read_seq === seq - 1 ? seq : sender.last_read_seq;
-  db.prepare('UPDATE members SET last_post_seq=?, last_read_seq=? WHERE name=?').run(seq, readThrough, a.from);
+  db.prepare('UPDATE members SET last_post_seq=? WHERE name=?').run(seq, a.from);
+  recordReads(db, a.from, sender.last_read_seq, acknowledgments);
   const routing = recipients(names, members(db), a.from, a.swarm_id, seq);
   if (names.has('all')) {
     // Lazy creation keeps archived pre-upgrade boards readable without a migration.
@@ -270,8 +303,9 @@ export function operate(name, a) {
         const previous = member(db, a.name);
         const cursor = a.last_read_seq ?? previous.last_read_seq;
         if (cursor < previous.last_read_seq || cursor > head(db)) throw new Error('已读游标超出范围');
-        db.prepare('UPDATE members SET state=?, last_read_seq=? WHERE name=?').run(a.state, cursor, a.name);
-        return { name: a.name, state: a.state, last_read_seq: cursor };
+        db.prepare('UPDATE members SET state=? WHERE name=?').run(a.state, a.name);
+        const through = a.last_read_seq === undefined ? cursor : recordReads(db, a.name, cursor, []);
+        return { name: a.name, state: a.state, last_read_seq: through };
       }
       case 'post_message': return post(db, a);
       case 'swarm_close':

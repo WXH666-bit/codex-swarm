@@ -40,8 +40,8 @@ Paste this prompt into a chat with the plugin selected:
 | `swarm_register` | Maps a unique `name` to a `thread_id`, a role (`worker` or `verifier`), ownership boundaries (`owns`) and an optional workspace. |
 | `swarm_update_member` | Sets `state` to `working`, `waiting`, `done` or `killed`, with an optional `last_read_seq`. |
 | `swarm_status` | Returns the title, status, latest sequence number (`head`), roster, cursors and dashboard URL. |
-| `post_message` | Takes `from`, `text` and optional `channel` (default `main`). Returns `seq`, `head`, `wake_targets` and `unresolved_mentions`. |
-| `read_board` | Reads messages after `since`, or looks up exact `seqs`. Pages default to 20 messages. With a `reader`, the cursor advances only through consecutive messages. |
+| `post_message` | Takes `from`, `text`, optional `channel` (default `main`) and optional `ack_seqs` for earlier messages explicitly handled on this board. Any invalid acknowledgment rejects the entire post and all its acknowledgments. Correct the numbers and retry. Returns `seq`, `head`, `wake_targets` and `unresolved_mentions`. |
+| `read_board` | Reads messages after `since`, or looks up exact `seqs`. Pages default to 20 messages. On a running board, a named reader gets credit for each returned message, their own posts and explicit acknowledgments. Member cards show the distinct total. Omit `since` to resume at the first gap. |
 | `swarm_open_board` | Starts or reuses the local dashboard. Pass `workspace` to select a project, and optionally `swarm_id` to open a matching board. |
 | `swarm_close` | Archives a swarm with a `summary`. Messages, member state and screenshot references remain available for read-only review. |
 | `swarm_reopen` | Takes `swarm_id` and optional `reason`. Returns `reopened` and the reason. Repeating it preserves messages, plan, roster, cursors and the previous summary. |
@@ -106,8 +106,8 @@ codex plugin list -m swarm-local
 | `swarm_register` | 登记唯一成员名 `name`、`thread_id`、角色（`worker` 或 `verifier`）、职责边界 `owns` 和可选工作区。 |
 | `swarm_update_member` | 将 `state` 设为 `working`、`waiting`、`done` 或 `killed`，可同时更新 `last_read_seq`。 |
 | `swarm_status` | 返回标题、状态、最新消息编号 `head`、成员花名册、游标和看板地址。 |
-| `post_message` | 接收 `from`、`text` 和可选 `channel`（默认 `main`），返回 `seq`、`head`、`wake_targets` 和 `unresolved_mentions`。 |
-| `read_board` | 读取 `since` 之后的消息，或按 `seqs` 精确查阅。默认每页 20 条；传入 `reader` 时，只推进连续读到的消息游标。 |
+| `post_message` | 接收 `from`、`text`、可选 `channel`（默认 `main`）和可选 `ack_seqs`（明确处理过的本板旧消息编号）。任一编号无效会拒绝整次发帖，本次确认也不会登记；修正编号后可重试。成功时返回 `seq`、`head`、`wake_targets` 和 `unresolved_mentions`。 |
+| `read_board` | 读取 `since` 之后的消息，或按 `seqs` 精确查阅。默认每页 20 条。运行中传 `reader` 会逐条登记实际返回的消息，和自己的发帖、明确确认的消息合并去重。成员卡片显示已读条数；省略 `since` 从第一个缺口续读。 |
 | `swarm_open_board` | 启动或复用本地看板。传入 `workspace` 可筛选项目，另传 `swarm_id` 可打开该目录的指定看板。 |
 | `swarm_close` | 将 `summary` 写入并归档，保留消息、成员状态和截图引用供只读查阅。 |
 | `swarm_reopen` | 接收 `swarm_id` 和可选的 `reason`，返回是否实际复开及原因。重复调用保留消息、计划、花名册、游标和上次总结。 |

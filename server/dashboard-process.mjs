@@ -24,7 +24,7 @@ async function live() {
   try {
     const response = await fetch(dashboardUrl(info.port) + 'health?version=1', { signal: AbortSignal.timeout(1200), redirect: 'error' });
     const health = await response.json();
-    return response.ok && health.version === '0.4.5' && health.service === 'codex-swarm' && health.pid === info.pid ? info : null;
+    return response.ok && health.version === '0.4.6' && health.service === 'codex-swarm' && health.pid === info.pid ? info : null;
   } catch { return null; }
 }
 

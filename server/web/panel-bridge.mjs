@@ -52,7 +52,7 @@ export async function startPanel() {
   const read = args => call('swarm_board_data', args);
   try {
     const init = await request('ui/initialize', {
-      appInfo: { name: 'codex-swarm', version: '0.4.5' }, appCapabilities: {}, protocolVersion: '2026-01-26',
+      appInfo: { name: 'codex-swarm', version: '0.4.6' }, appCapabilities: {}, protocolVersion: '2026-01-26',
     });
     applyTheme(init?.hostContext);
     send({ method: 'ui/notifications/initialized', params: {} });
